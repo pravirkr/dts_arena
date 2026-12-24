@@ -1,0 +1,14 @@
+[project]
+name = "dts-arena"
+version = "0.1.0"
+description = "Standalone CPU + CUDA Dynamic Threshold Scheme benchmark arena"
+requires-python = ">=3.11"
+dependencies = ["numpy", "scipy", "matplotlib"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+pythonpath = ["python"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
