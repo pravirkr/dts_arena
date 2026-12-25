@@ -1,4 +1,4 @@
-"""7-morphology evaluation, OOD/red-noise presets, T78 weights, and skewed-V check."""
+"""Pulse-shape comparisons, red-noise presets, WLSE weights and the skewed-V check."""
 
 from __future__ import annotations
 
@@ -26,12 +26,11 @@ def load_wlse_weights(
     column: str = "C",
     widths: list[int] | None = None,
 ) -> list[float]:
-    """Load frozen WLSE weights (O, A, B, C/T78, X) from data/wlse_weights.json.
+    """Load frozen WLSE weights (columns O, A, B, C, X) from data/wlse_weights.json.
 
     When the target width bank differs from the frozen table (OOD ducy_max/wtsp),
     interpolates the log-ratio log(col / O) in log-odds duty space log(w/(N-w))
-    and multiplies by the analytic OUP4 prior on the target bank (matching loki
-    GPU_BENCHMARK_REPORT.md §1).
+    and multiplies by the analytic OUP4 prior on the target bank.
     """
     with _WEIGHTS_PATH.open("r", encoding="utf-8") as f:
         data = json.load(f)["regimes"]
@@ -68,6 +67,57 @@ def load_wlse_weights(
     return [float(x) for x in out]
 
 
+def _shape_h1_scores(
+    engine: BankEngine, morph: MorphologySpec, m_idx: int, n_h1: int, seed: int
+) -> np.ndarray:
+    """Unpruned (nstages, n_h1) signal scores of one shape. The random numbers
+    depend on the shape and the seed only, so two schedules are compared on the
+    same trials."""
+    return np.asarray(
+        engine.simulate_h1_scores_for_profile(
+            morph.profile, morph.target_snr, n_h1, seed + 100 + m_idx
+        )
+    )
+
+
+def shape_pds(
+    engine: BankEngine,
+    thresholds: np.ndarray,
+    morphologies: list[MorphologySpec],
+    n_h1: int = 1 << 17,
+    seed: int = 0xCA117001,
+) -> np.ndarray:
+    """Single-pass Pd of every shape, on the trials that
+    :func:`compute_call7_and_binder` uses for the same ``n_h1`` and ``seed``."""
+    thr = np.asarray(thresholds, dtype=np.float32)[:, None]
+    return np.array(
+        [
+            np.all(_shape_h1_scores(engine, morph, i, n_h1, seed) > thr, axis=0).mean()
+            for i, morph in enumerate(morphologies)
+        ]
+    )
+
+
+def max_l_ratio(
+    cand_c: float,
+    cand_pds: np.ndarray,
+    ref_c: float,
+    ref_pds: np.ndarray,
+) -> tuple[float, int]:
+    """maxL/L0 = max_m (C / Pd_m) / (C0 / Pd0_m) and the shape index that
+    attains it. A shape that the reference never detects is left out."""
+    cand = np.asarray(cand_pds, dtype=np.float64)
+    ref = np.asarray(ref_pds, dtype=np.float64)
+    if not np.any(ref > 0.0):
+        raise ValueError("max_l_ratio: the reference detects no shape")
+    ratio = np.full(ref.shape, -np.inf)
+    seen = ref > 0.0
+    with np.errstate(divide="ignore"):
+        ratio[seen] = (cand_c / ref_c) * ref[seen] / cand[seen]
+    worst = int(np.argmax(ratio))
+    return float(ratio[worst]), worst
+
+
 def compute_call7_and_binder(
     cand_engine: BankEngine,
     cand_thresholds: np.ndarray,
@@ -76,58 +126,81 @@ def compute_call7_and_binder(
     n_h0: int = 1 << 18,
     n_h1: int = 1 << 17,
     seed: int = 0xCA117001,
+    ref_c: float | None = None,
+    noise_seed: int | None = None,
 ) -> dict[str, Any]:
-    """Compute simultaneous 7-morphology matched cost Call7, binder shape, and maxL.
+    """Cost of a schedule once it detects every shape at least as often as a
+    reference does.
 
-    Finds the smallest common shift (in ref10 signal-SD units) so cand_thresholds
-    achieves Pd_m >= ref_pds[m] on ALL 7 morphologies simultaneously (EP_joint_pruning.md).
+    One common shift, in units of the signal standard deviation of the first
+    shape at every stage, is applied to ``cand_thresholds``: the smallest one
+    with Pd_m >= ref_pds[m] on all shapes. ``call7`` is the noise cost at that
+    shift and ``binder`` the shape that sets it.
+
+    A trial survives a shift h exactly when h > max_s (gamma_s - x_s) / sd_s,
+    so the shift of a shape is an order statistic of that maximum over its
+    signal trials. It has no search range and needs no noise simulation.
+    ``unshifted_pds`` and ``shape_pds`` are the Pd of every shape before and
+    after the shift, on those trials.
+
+    With ``ref_c``, the cost of the reference, the result also has
+    ``call7_over_c0``. Costing the reference by ``evaluate`` with ``n_h0`` and
+    ``noise_seed`` too puts both costs on the same noise trials.
     """
-    # Estimate per-stage signal SD on ref10
-    h1_ref = cand_engine.simulate_h1_scores_for_profile(
-        morphologies[0].profile, morphologies[0].target_snr, min(n_h1, 16384), seed
-    ) if hasattr(cand_engine, "simulate_h1_scores_for_profile") else cand_engine.simulate_h1_scores(min(n_h1, 16384), seed)
-    sd_s = np.maximum(h1_ref.std(axis=1), 0.05)
+    ref = np.asarray(ref_pds, dtype=np.float64)
+    if ref.shape != (len(morphologies),):
+        raise ValueError("compute_call7_and_binder: one reference Pd per shape")
+    if not np.all((ref >= 0.0) & (ref <= 1.0)):
+        raise ValueError("compute_call7_and_binder: ref_pds must be in [0, 1]")
+    gamma = np.asarray(cand_thresholds, dtype=np.float64)
 
-    # Evaluate each shape's unshifted margins via bisection on common z-shift h
-    # (gamma' = gamma - h * sd_s; positive h relaxes thresholds)
-    req_h = np.zeros(len(morphologies), dtype=np.float64)
+    sd_s = np.empty(0)
+    req_h = np.full(len(morphologies), -np.inf)
+    needs = []
     for m_idx, morph in enumerate(morphologies):
-        target_p = float(ref_pds[m_idx])
-        lo, hi = -2.0, 2.0
-        for _ in range(18):
-            mid = 0.5 * (lo + hi)
-            shifted = (cand_thresholds - mid * sd_s).astype(np.float32)
-            rep = cand_engine.evaluate_morphologies(
-                shifted, [morph], n_h0=1024, n_h1=min(n_h1, 32768), seed=seed + 100 + m_idx
-            )
-            if rep["shape_pds"][0] < target_p:
-                lo = mid
-            else:
-                hi = mid
-        req_h[m_idx] = hi
+        x = _shape_h1_scores(cand_engine, morph, m_idx, n_h1, seed)
+        if m_idx == 0:
+            sd_s = np.maximum(x.std(axis=1, dtype=np.float64), 0.05)
+        need = np.max((gamma[:, None] - x) / sd_s[:, None], axis=0)
+        needs.append(need)
+        k = int(np.ceil(ref[m_idx] * n_h1 - 1e-6))
+        if k > 0:
+            req_h[m_idx] = np.partition(need, k - 1)[k - 1]
 
     binder_idx = int(np.argmax(req_h))
-    h_star = float(req_h[binder_idx])
-    matched_thr = (cand_thresholds - h_star * sd_s).astype(np.float32)
+    if not np.isfinite(req_h[binder_idx]):
+        raise ValueError("compute_call7_and_binder: every reference Pd is zero")
+    # Strictly above the order statistic, by more than a float32 rounding.
+    h_star = float(req_h[binder_idx]) + 1e-5
+    matched_thr = (gamma - h_star * sd_s).astype(np.float32)
 
-    final_rep = cand_engine.evaluate_morphologies(
-        matched_thr, morphologies, n_h0=n_h0, n_h1=n_h1, seed=seed + 999
+    rep = cand_engine.evaluate(
+        matched_thr,
+        n_h0=n_h0,
+        n_h1=1024,
+        seed=seed + 999 if noise_seed is None else noise_seed,
     )
-    return {
-        "call7": float(final_rep["real_c"]),
+    out = {
+        "call7": float(rep["real_c"]),
         "binder": morphologies[binder_idx].name,
         "shift_z": h_star,
-        "peak_n": float(final_rep["peak_n"]),
-        "max_l": float(final_rep["max_l"]),
-        "worst_l_shape": str(final_rep["worst_l_shape"]),
-        "shape_names": list(final_rep["shape_names"]),
-        "shape_pds": [float(x) for x in final_rep["shape_pds"]],
-        "stage_scored": final_rep["stage_scored"],
+        "required_shift_z": req_h,
+        "thresholds": matched_thr,
+        "peak_n": float(rep["peak_n"]),
+        "shape_names": [m.name for m in morphologies],
+        "unshifted_pds": np.array([np.mean(need < 0.0) for need in needs]),
+        "shape_pds": np.array([np.mean(need < h_star) for need in needs]),
+        "stage_scored": rep["stage_scored"],
     }
+    if ref_c is not None:
+        out["call7_over_c0"] = out["call7"] / float(ref_c)
+    return out
 
 
-def red_noise_presets(nbins: int, ducy_max: float = 0.3, wtsp: float = 1.5) -> dict[str, tuple[float, float]]:
-    """Standard red-noise stress presets from EP_joint_pruning.md:
+def red_noise_presets(
+    nbins: int, ducy_max: float = 0.3, wtsp: float = 1.5
+) -> dict[str, tuple[float, float]]:
+    """Standard red-noise stress presets:
       - red_a1_sd125: alpha=1.0, largest-width null std = 1.25
       - red_a2_sd175: alpha=2.0, largest-width null std = 1.75
     Returns {name: (alpha, q)}.
@@ -149,7 +222,7 @@ def skewed_v_null_invariance_check(
     seed: int = 2026,
 ) -> dict[str, float]:
     """Lightweight standalone single-stage 10:190 heteroscedastic V null p99
-    invariance diagnostic (HANDOFF_BRIEF.md:94; zero C++/CUDA EV bloat).
+    invariance diagnostic.
 
     Compares single-stage null p99 of centered heteroscedastic boxcar GLRT
     under uniform V=1 vs 10:190 step-skewed V (half bins V=10, half V=190).
@@ -195,7 +268,9 @@ def skewed_v_null_invariance_check(
 __all__ = [
     "compute_call7_and_binder",
     "load_wlse_weights",
+    "max_l_ratio",
     "red_noise_presets",
+    "shape_pds",
     "skewed_v_null_invariance_check",
     "standard_7_morphologies",
 ]

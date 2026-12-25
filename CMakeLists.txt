@@ -19,6 +19,7 @@ endif()
 
 set(DTS_CUDA_ARCHITECTURES "native" CACHE STRING "CUDA architectures (native, all-major, or e.g. 80;89)")
 option(DTS_FAST_MATH "Enable -ffast-math / -use_fast_math in Release builds" ON)
+option(DTS_ENABLE_NATIVE_ARCH "Use -march=native in Release builds (AVX2 / AVX-512 paths)" ON)
 option(DTS_BUILD_PYTHON "Build pybind11 Python bindings (_dts)" ON)
 option(DTS_BUILD_TESTS "Build C++ Catch2 unit tests" ON)
 option(DTS_ENABLE_OPENMP "Enable OpenMP multithreading on CPU" ON)
@@ -37,6 +38,12 @@ if(DTS_FAST_MATH)
   target_compile_options(
     dts_compile_options
     INTERFACE $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:-ffast-math>
+  )
+endif()
+if(DTS_ENABLE_NATIVE_ARCH)
+  target_compile_options(
+    dts_compile_options
+    INTERFACE $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:-march=native>
   )
 endif()
 
@@ -96,6 +103,8 @@ endif()
 set(DTS_CORE_SOURCES
   src/core/widths_profiles.cpp
   src/core/scorers_cpu.cpp
+  src/core/normal_sampler.cpp
+  src/core/cpu_trials.cpp
   src/core/paired_audit.cpp
   src/core/bank_cpu.cpp
   src/core/evaluator.cpp
@@ -105,6 +114,8 @@ set(DTS_CORE_SOURCES
   src/solvers/solver_shared.cpp
   src/solvers/solver_robust.cpp
   src/solvers/solver_determine.cpp
+  src/solvers/descent_samples.cpp
+  src/solvers/descent_starts.cpp
   src/solvers/solver_descent.cpp
   src/solvers/solver_dp1d.cpp
 )
@@ -169,6 +180,11 @@ if(DTS_BUILD_PYTHON)
 
   pybind11_add_module(_dts MODULE python/bindings/bind_dts.cpp)
   target_link_libraries(_dts PRIVATE dts_core)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # GCC 12 false positive inside pybind11's own type registration.
+    target_compile_options(_dts PRIVATE -Wno-stringop-overread)
+    target_link_options(_dts PRIVATE -Wno-stringop-overread)
+  endif()
   set_target_properties(
     _dts
     PROPERTIES

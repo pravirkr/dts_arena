@@ -28,6 +28,14 @@ SolverResult solve_improved(const BankEngine& engine,
     const SizeType nt      = config.ntrials;
     const int nthreads     = std::max(config.nthreads, 1);
     const double w_term    = static_cast<double>(prob.w_terminal);
+    // Which of two states of a cell to keep. The last stage also pays for its
+    // survivors.
+    const auto cheaper = [&](const StageState& a, const StageState& b,
+                             SizeType istage) {
+        return istage + 1 == nstages ? solvers::terminal_rank(a, w_term) <
+                                           solvers::terminal_rank(b, w_term)
+                                     : a.cost < b.cost;
+    };
 
     solvers::CpuFoldSim sim(engine);
 
@@ -207,7 +215,7 @@ SolverResult solve_improved(const BankEngine& engine,
                 }
                 const SizeType dst = (ith * nprobs) + static_cast<SizeType>(ip);
                 auto& dst_st       = states[cur_base + dst];
-                if (dst_st.is_empty || cand.cost < dst_st.cost) {
+                if (dst_st.is_empty || cheaper(cand, dst_st, istage)) {
                     dst_st = cand;
                     if (istage + 1 < nstages) {
                         std::vector<float> k0, k1;
@@ -243,13 +251,16 @@ SolverResult solve_improved(const BankEngine& engine,
     const SizeType last_base = (nstages - 1) * plane;
     if (!calibrate) {
         const SizeType best = solvers::best_terminal_cell(
-            states, nstages, nthr, nprobs, prob.min_pd, 0.0);
+            states, nstages, nthr, nprobs, prob.min_pd, w_term);
         if (best == std::numeric_limits<SizeType>::max()) {
             out.delivery = Delivery::kNoPath;
         } else {
             out.thresholds        = solvers::backtrack_path(
                 states, thresholds, probs, nstages, nthr, nprobs, best);
             out.search_thresholds = out.thresholds;
+            out.eval_states = solvers::backtrack_states(
+                states, thresholds, probs, nstages, nthr, nprobs, best);
+            out.peak_n = peak_population(out.eval_states);
             const auto& term      = states[last_base + best];
             out.claimed_c         = total_cost(term, w_term);
             out.claimed_pd        = static_cast<double>(term.success_h1_cumul);
@@ -264,7 +275,7 @@ SolverResult solve_improved(const BankEngine& engine,
         for (SizeType c = 0; c < plane; ++c) {
             const auto& st = states[last_base + c];
             if (!st.is_empty && st.success_h1_cumul >= prob.min_pd) {
-                cands.emplace_back(static_cast<double>(st.cost), c);
+                cands.emplace_back(solvers::terminal_rank(st, w_term), c);
             }
         }
         std::ranges::sort(cands);
@@ -291,6 +302,7 @@ SolverResult solve_improved(const BankEngine& engine,
                 out.claimed_pd   = pd;
                 out.claimed_cost = l;
                 out.eval_states  = ev;
+                out.peak_n       = peak_population(ev);
             }
         }
         out.delivery =

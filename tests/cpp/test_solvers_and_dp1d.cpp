@@ -124,3 +124,48 @@ TEST_CASE("descent works on CW 2F and free Pd policy", "[solvers][cw2f]") {
     REQUIRE(res.thresholds.size() == 6);
     REQUIRE(res.claimed_pd >= 0.13);
 }
+
+TEST_CASE("Solver options and empty results", "[solvers][options]") {
+    dts::ThresholdProblem prob;
+    prob.branching_pattern = {2.0F, 3.0F, 1.0F, 2.0F, 1.0F, 2.0F};
+    prob.nbins             = 32;
+    prob.snr_final         = 8.0F;
+    prob.min_pd            = 0.2F;
+    const auto eng         = dts::make_bank_engine(prob, {.nthreads = 1});
+
+    dts::GridConfig cfg;
+    cfg.ntrials      = 256;
+    cfg.nprobs       = 8;
+    cfg.nthresholds  = 30;
+    cfg.thres_neigh  = 5;
+    cfg.solve_nbank  = 8192;
+    cfg.solve_nnoise = 2048;
+    cfg.nthreads     = 1;
+    const auto full  = dts::solve_robust(*eng, cfg);
+    cfg.run_solve    = false;
+    const auto raw   = dts::solve_robust(*eng, cfg);
+    REQUIRE(full.solver_name != raw.solver_name);
+    REQUIRE(raw.thresholds == raw.search_thresholds);
+    REQUIRE(raw.claimed_pd > 0.0);
+
+    // Every solver reports its largest noise population.
+    REQUIRE(full.peak_n > 0.0);
+    REQUIRE(dts::solve_legacy(*eng, cfg).peak_n > 0.0);
+    REQUIRE(dts::solve_improved(*eng, cfg).peak_n > 0.0);
+    REQUIRE(dts::solve_dp1d(*eng).peak_n > 0.0);
+    const std::vector<float> keep(6, 0.8F);
+    REQUIRE(dts::solve_determine(*eng, keep, 1024).peak_n > 0.0);
+
+    // No signal trial left: no schedule.
+    const std::vector<float> none(6, 1e-3F);
+    const auto empty = dts::solve_determine(*eng, none, 64);
+    REQUIRE(empty.delivery == dts::Delivery::kNoPath);
+    REQUIRE(empty.thresholds.empty());
+
+    // The false-alarm floor is defined for the single boxcar only.
+    prob.score_mode = dts::ScoreMode::kDoubleBoxcarGlrt;
+    const auto twin = dts::make_bank_engine(prob, {.nthreads = 1});
+    dts::DescentConfig fap;
+    fap.fap = 1e-6;
+    REQUIRE_THROWS_AS(dts::solve_descent(*twin, fap), std::invalid_argument);
+}

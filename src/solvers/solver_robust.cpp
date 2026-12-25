@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include "dts/keyed_rng.hpp"
@@ -65,7 +66,6 @@ SolverResult solve_robust(const BankEngine& engine, const GridConfig& config) {
     }
 
     // Pass 2: recenter guided beam around pass 1 best path + cost-to-go ranking
-    // (docs/dts.md:516 & f883fd4)
     const auto ctg = solvers::cost_to_go_scheme(
         pass1.states, pass1.thresholds, pass1.probs, nstages,
         pass1.thresholds.size(), pass1.probs.size(), 8.0F, 4, w_term);
@@ -103,15 +103,18 @@ SolverResult solve_robust(const BankEngine& engine, const GridConfig& config) {
     const uint64_t sel_noise_seed = rng::derive_seed(prob.seed, 0xC1800020ULL);
     const uint64_t cfm_noise_seed = rng::derive_seed(prob.seed, 0xC1800021ULL);
 
-    auto eval_rank = [&](const std::vector<float>& sched, uint64_t nseed) {
+    // Cost and Pd of a schedule on the selection samples.
+    const auto measure = [&](const std::vector<float>& sched, uint64_t nseed) {
         const auto st  = engine.evaluate_schedule(sched, nnoise, nseed, true);
-        const double c = total_cost(st.back(), w_term);
         const auto mar = bank_sel->margins(sched);
-        SizeType cnt   = 0;
-        for (float m : mar) {
-            cnt += (m > 0.0F) ? 1 : 0;
-        }
-        const double pd = static_cast<double>(cnt) / static_cast<double>(nbank);
+        const auto cnt =
+            std::ranges::count_if(mar, [](float m) { return m > 0.0F; });
+        return std::pair{total_cost(st.back(), w_term),
+                         static_cast<double>(cnt) / static_cast<double>(nbank)};
+    };
+    const auto eval_rank = [&](const std::vector<float>& sched,
+                               uint64_t nseed) {
+        const auto [c, pd] = measure(sched, nseed);
         return pd > 0.0 ? (c / pd) : std::numeric_limits<double>::max();
     };
 
@@ -167,6 +170,22 @@ SolverResult solve_robust(const BankEngine& engine, const GridConfig& config) {
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
+    if (!config.run_solve) {
+        // The refined search schedule, with its cost and Pd on the samples
+        // that chose it.
+        const auto [c, pd] = measure(best_path, sel_noise_seed);
+        SolverResult out;
+        out.solver_name       = "robust_raw";
+        out.search_thresholds = best_path;
+        out.thresholds        = std::move(best_path);
+        out.claimed_c         = c;
+        out.claimed_pd        = pd;
+        out.claimed_cost =
+            pd > 0.0 ? c / pd : std::numeric_limits<double>::max();
+        out.telemetry          = engine.telemetry();
+        out.telemetry.solve_ms = ms;
+        return out;
+    }
     const auto& term =
         pass2.states[base + (cells.empty() ? pass2.best_cell : cells[0].second)];
     auto res = solvers::finalize_grid_solution(

@@ -6,6 +6,7 @@
  * universal fresh-bank evaluator.
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -71,6 +72,17 @@ struct StageState {
         return nxt;
     }
 };
+
+/// Largest noise population that survives a stage: max_s n_s.
+inline double peak_population(std::span<const StageState> states) noexcept {
+    double peak = 0.0;
+    for (const auto& st : states) {
+        if (!st.is_empty) {
+            peak = std::max(peak, static_cast<double>(st.complexity));
+        }
+    }
+    return peak;
+}
 
 /// Exact loki cost objective: C = complexity_cumul + w_terminal * complexity.
 inline double total_cost(const StageState& terminal, double w_terminal) noexcept {

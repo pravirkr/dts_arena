@@ -60,14 +60,14 @@ def uniform_geometric(nstages: int, factor: float = 1.25) -> np.ndarray:
 
 
 def all_ones(nstages: int = 127) -> np.ndarray:
-    """No-branching control tree (dts-report.tex §09)."""
+    """No-branching control tree."""
     return np.ones(nstages, dtype=np.float32)
 
 
 def early_burst(
     nstages: int = 127, burst_factor: float = 9.0, stride: int = 8
 ) -> np.ndarray:
-    """Early-burst tree matching dts-report.tex §09: B_i = burst_factor at
+    """Early-burst tree: B_i = burst_factor at
     i = 1, 1 + stride, ... < floor(nstages / 2) and 1 elsewhere."""
     b = np.ones(nstages, dtype=np.float32)
     half = nstages // 2
@@ -120,7 +120,7 @@ def cw_89_stage(total_log10_templates: float = 9.0) -> np.ndarray:
 
 
 def dts_report_10_tree_suite() -> dict[str, dict[str, Any]]:
-    """Exact 10-tree synthetic suite from dts-report.tex §09."""
+    """Exact 10-tree synthetic suite."""
     b127 = early_burst(127, 9.0, 8)
     return {
         "4_early": {"branching": early_burst(4, 9.0, 8), "snr_final": 9.0},

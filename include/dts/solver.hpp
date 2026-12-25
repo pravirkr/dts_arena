@@ -48,7 +48,7 @@ struct DescentPass {
     SizeType max_block{16};
 };
 
-/// Configuration for mode "descent" (exact loki 82d1ab5 defaults).
+/// Configuration for mode "descent" (loki defaults).
 struct DescentConfig {
     double fap{0.0};            ///< Per-fold false-alarm prob floor (0: none)
     float final_threshold{0.0F};
@@ -80,12 +80,14 @@ struct GridConfig {
     int nthreads{1};
 };
 
-/// Configuration for exact 1D backward distributional DP (dts-report.tex).
+/// Configuration for exact 1D backward distributional DP.
 struct Dp1DConfig {
     SizeType grid_l{160};
     SizeType quad_q{40};
     double log_span{10.0};
-    bool transfer_to_max{false}; ///< If true, transfer scalar boundary via R_s^max + pin on signal bank
+    /// Transfer the scalar schedule to the engine's maximum score through its
+    /// effective template count and pin it on nsignal signal trials.
+    bool transfer_to_max{false};
     SizeType nsignal{SizeType{1} << 15U};
 };
 
@@ -120,7 +122,7 @@ float fap_threshold(double fap, double ntemplates);
 std::vector<float> resample_zscores(std::span<const float> zscores,
                                     SizeType nstages);
 
-/// Validated mode "descent" (exact loki 82d1ab5 algorithm, CPU or CUDA bank).
+/// Validated mode "descent" (the loki algorithm, CPU or CUDA bank).
 SolverResult solve_descent(const BankEngine& engine,
                            const DescentConfig& config = {});
 
@@ -128,32 +130,32 @@ SolverResult solve_descent(const BankEngine& engine,
 SolverResult solve_shared(const BankEngine& engine,
                           const GridConfig& config = {});
 
-/// Mode "robust" (f883fd4: 2-pass shared + shortlist/block refinement).
+/// Mode "robust" (2-pass shared + shortlist/block refinement).
 SolverResult solve_robust(const BankEngine& engine,
                           const GridConfig& config = {});
 
-/// Mode "improved" (82d1ab5: 1 sim per parent cell; reproduces winner's curse).
+/// Mode "improved" (1 sim per parent cell; reproduces winner's curse).
 SolverResult solve_improved(const BankEngine& engine,
                             const GridConfig& config = {},
                             bool calibrate = false,
                             const CalibrationConfig& cal_cfg = {});
 
-/// Mode "legacy" (f883fd4: 1 MC sim per transition; historical reference).
+/// Mode "legacy" (1 MC sim per transition; historical reference).
 SolverResult solve_legacy(const BankEngine& engine,
                           const GridConfig& config = {});
 
-/// Mode "determine_scheme" (82d1ab5: fixed per-stage survival probabilities).
+/// Mode "determine_scheme" (fixed per-stage survival probabilities).
 SolverResult solve_determine(const BankEngine& engine,
                              std::span<const float> survive_probs,
                              SizeType ntrials = 4096);
 
-/// Exact 1D backward distributional DP (dts-report.tex §03/§07).
+/// Exact 1D backward distributional DP.
 /// Returns the exact global optimum for kGaussian1D (and optionally transfers
 /// to boxcar maxima when transfer_to_max = true).
 SolverResult solve_dp1d(const BankEngine& engine,
                         const Dp1DConfig& config = {});
 
-/// Marginal single-template Gaussian lower bound (dts-report.tex §02):
+/// Marginal single-template Gaussian lower bound:
 ///   C >= (1 + B_0) + sum_s a_s Phi(Phi^{-1}(min_pd) - delta * sqrt(s+2)).
 double gaussian_lower_bound(const ThresholdProblem& problem,
                             double per_segment_drift);

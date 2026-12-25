@@ -67,8 +67,9 @@ private:
 class CudaStream {
 public:
     CudaStream() {
-        check_cuda(cudaStreamCreateWithFlags(&m_stream, cudaStreamNonBlocking),
-                   "cudaStreamCreateWithFlags failed");
+        // Blocking: ordered with the default stream, which Thrust uses to
+        // allocate and fill its vectors.
+        check_cuda(cudaStreamCreate(&m_stream), "cudaStreamCreate failed");
     }
 
     ~CudaStream() noexcept {

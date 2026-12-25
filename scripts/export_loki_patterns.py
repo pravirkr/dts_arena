@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Optional standalone helper to export real loki branching patterns into
-data/branching_catalog.json.
+"""Export branching patterns of a local loki build to data/branching_catalog.json.
 
-Only run when a local loki build is available; dts_arena itself has ZERO build
-or runtime dependency on loki.
+dts_arena itself has no build or runtime dependency on loki. ``poly_order`` is
+the number of search parameters, frequency included: 2 for acceleration, 3 for
+jerk, 4 for circular orbits.
 """
 
 from __future__ import annotations
@@ -11,9 +11,10 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import sys
 from pathlib import Path
+from typing import Any
 
+import _loki
 import numpy as np
 
 
@@ -47,12 +48,38 @@ def _entry(
     }
 
 
+CHAIN_NSAMPS = 1 << 23
+CHAIN_TSAMP = 64e-6
+
+
+def _plan_ep_chain(libloki: Any) -> list[Any]:
+    """Chunks of loki's EP region planner, by increasing frequency."""
+    cfg = libloki.configs.PulsarSearchConfig(
+        nsamps=CHAIN_NSAMPS,
+        tsamp=CHAIN_TSAMP,
+        nbins=32,
+        eta=1.0,
+        param_limits=[[-0.1, 0.1], [-200.0, 200.0], [20.0, 320.0]],
+        ducy_max=0.3,
+        wtsp=1.5,
+        use_fourier=False,
+        nthreads=4,
+        region_growth_factor=2.0,
+        nsegments=128,
+        prune_poly_order=3,
+    )
+    planner = libloki.prune.EPRegionPlannerTime(
+        cfg, min_pd=0.1, poly_basis="taylor", ref_ducy=0.1, n_runs=1, n_workers=1
+    )
+    return sorted(planner.chunk_cfgs, key=lambda c: c.nominal_f_start)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--loki-root",
         type=Path,
-        default=Path("/Users/pkumar/projects/loki"),
+        default=_loki.default_root(),
         help="Path to local loki repository.",
     )
     parser.add_argument(
@@ -63,9 +90,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    sys.path.insert(0, str(args.loki_root / "src"))
-    from loki import libloki  # type: ignore
-
+    libloki = _loki.load(args.loki_root)
     configs = libloki.configs
     plans = libloki.plans
     git_rev = str(libloki.git_commit)
@@ -74,7 +99,7 @@ def main() -> None:
     b_mod = _load_branching_py(args.loki_root)
     patterns: list[dict] = []
 
-    # 1. Production reference & Issue #15 frozen patterns
+    # 1. Frozen reference patterns of the benchmark scripts
     prod = np.asarray(b_mod.BRANCHING_PROD[:127], dtype=np.float32)
     patterns.append(
         _entry(
@@ -83,7 +108,7 @@ def main() -> None:
             "prod",
             128,
             64,
-            "loki@82d1ab5",
+            source_tag,
             {"notes": "BRANCHING_PROD[:127] from bench/scripts/schemes/_branching.py"},
         )
     )
@@ -94,7 +119,7 @@ def main() -> None:
             "prod",
             65,
             64,
-            "loki@82d1ab5",
+            source_tag,
             {"notes": "BRANCHING_PROD[:64] prefix"},
         )
     )
@@ -105,11 +130,11 @@ def main() -> None:
             "prod",
             33,
             64,
-            "loki@82d1ab5",
+            source_tag,
             {"notes": "BRANCHING_PROD[:32] prefix"},
         )
     )
-    for nseg, arr in sorted(b_mod.BRANCHING_ISSUE15.items()):
+    for nseg, arr in sorted(b_mod.BRANCHING_SHORT.items()):
         patterns.append(
             _entry(
                 f"issue15_seg{nseg}",
@@ -117,8 +142,8 @@ def main() -> None:
                 "issue15",
                 nseg,
                 32,
-                "loki@82d1ab5",
-                {"poly_order": 2, "eta": 1.0, "notes": f"BRANCHING_ISSUE15[{nseg}]"},
+                source_tag,
+                {"poly_order": 2, "eta": 1.0, "notes": f"BRANCHING_SHORT[{nseg}]"},
             )
         )
 
@@ -184,7 +209,7 @@ def main() -> None:
                     source_tag,
                     {
                         "poly_basis": basis,
-                        "poly_order": len(plims_use) - 1,
+                        "poly_order": len(plims_use),
                         "eta": eta,
                         "nsamps": nsamps,
                         "tsamp": tsamp,
@@ -192,77 +217,38 @@ def main() -> None:
                 )
             )
         except (RuntimeError, ValueError, TypeError) as exc:
-            print(f"[warn] Skipping {pid}: {exc}", file=sys.stderr)
+            raise SystemExit(f"Cannot export {pid}: {exc}") from exc
 
-    # 3. Multi-region chained EPRegionPlanner sequence (2-param / 3-param frequency ladder)
-    try:
-        ep_cfg = configs.EPSearchConfig(
-            nsamps=1 << 24,
-            tsamp=64e-6,
-            freq_range=(20.0, 200.0),
-            eta=1.0,
-            nsegments=128,
-            prune_poly_order=3,
-            acc_max=200.0,
-            jerk_max=0.1,
+    # 3. The regions of one planned EP search over 20-320 Hz, slowest first.
+    # Bin width and phase tolerance are the same in every region, so nbins and
+    # eta double with the period.
+    for r_idx, chunk in enumerate(_plan_ep_chain(libloki)):
+        patterns.append(
+            _entry(
+                f"ep_chain_r{r_idx:02d}_nb{chunk.cfg.nbins}",
+                np.asarray(chunk.branching_pattern, dtype=np.float32),
+                "chained_ep",
+                chunk.nsegments,
+                chunk.cfg.nbins,
+                source_tag,
+                {
+                    "chain_id": "ep_3p_chain",
+                    "region_idx": r_idx,
+                    "poly_basis": "taylor",
+                    "poly_order": 3,
+                    "eta": float(chunk.cfg.eta),
+                    "nsamps": CHAIN_NSAMPS,
+                    "tsamp": CHAIN_TSAMP,
+                    "freq_range": [
+                        float(chunk.nominal_f_start),
+                        float(chunk.nominal_f_end),
+                    ],
+                },
+            )
         )
-        regions = plans.generate_ffa_regions(ep_cfg)
-        for r_idx, reg in enumerate(regions):
-            plan = plans.FFAPlanTime(reg)
-            bp = np.asarray(plan.get_branching_pattern("taylor"), dtype=np.float32)
-            patterns.append(
-                _entry(
-                    f"ep_chain_r{r_idx:02d}_nb{reg.nbins}",
-                    bp,
-                    "chained_ep",
-                    reg.nsegments,
-                    reg.nbins,
-                    source_tag,
-                    {
-                        "chain_id": "ep_3p_chain",
-                        "region_idx": r_idx,
-                        "poly_order": 3,
-                        "eta": float(reg.eta),
-                    },
-                )
-            )
-    except (RuntimeError, ValueError, TypeError) as exc:
-        print(f"[warn] Could not export EPRegionPlanner chain via EPSearchConfig ({exc}); building multi-region frequency ladder directly.", file=sys.stderr)
-        # Fallback: exact multi-nbins frequency ladder matching loki's octave regions
-        ladder = [
-            (0, 256, [[-0.1, 0.1], [-200.0, 200.0], [20.0, 40.0]]),
-            (1, 128, [[-0.1, 0.1], [-200.0, 200.0], [40.0, 80.0]]),
-            (2, 64, [[-0.1, 0.1], [-200.0, 200.0], [80.0, 160.0]]),
-            (3, 32, [[-0.1, 0.1], [-200.0, 200.0], [160.0, 320.0]]),
-        ]
-        for r_idx, nb, plims in ladder:
-            cfg = configs.FFASearchConfig(
-                nsamps=1 << 24,
-                tsamp=64e-6,
-                nbins=nb,
-                eta=1.0,
-                param_limits=plims,
-                nsegments=128,
-            )
-            plan = plans.FFAPlanTime(cfg)
-            bp = np.asarray(plan.get_branching_pattern("taylor"), dtype=np.float32)
-            patterns.append(
-                _entry(
-                    f"ep_chain_r{r_idx:02d}_nb{nb}",
-                    bp,
-                    "chained_ep",
-                    128,
-                    nb,
-                    source_tag,
-                    {
-                        "chain_id": "ep_3p_chain",
-                        "region_idx": r_idx,
-                        "poly_order": 3,
-                        "eta": 1.0,
-                        "freq_range": plims[-1],
-                    },
-                )
-            )
+    chain = [p["branching"] for p in patterns if p["category"] == "chained_ep"]
+    if len(chain) != 4 or any(a == b for i, a in enumerate(chain) for b in chain[:i]):
+        raise RuntimeError(f"Expected 4 distinct EP chain regions, got {len(chain)}")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     payload = {

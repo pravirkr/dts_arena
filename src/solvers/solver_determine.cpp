@@ -9,8 +9,8 @@
 
 namespace dts {
 
-/// Extracted from loki 82d1ab5 determine_scheme: walks forward setting each
-/// stage's threshold to the (1 - survive_probs[s]) quantile of surviving H1 scores.
+/// Walks forward, setting each stage's threshold to the (1 - survive_probs[s])
+/// quantile of the surviving H1 scores.
 SolverResult solve_determine(const BankEngine& engine,
                              std::span<const float> survive_probs,
                              SizeType ntrials) {
@@ -91,9 +91,21 @@ SolverResult solve_determine(const BankEngine& engine,
 
     SolverResult out;
     out.solver_name       = "determine_scheme";
+    if (n1 == 0) {
+        // The requested survival fractions left no signal trial: there is no
+        // schedule to report.
+        out.delivery           = Delivery::kNoPath;
+        out.claimed_c          = std::numeric_limits<double>::max();
+        out.claimed_cost       = std::numeric_limits<double>::max();
+        out.telemetry.solve_ms = std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - t0)
+                                     .count();
+        return out;
+    }
     out.thresholds        = std::move(thresholds);
     out.search_thresholds = out.thresholds;
     out.eval_states       = std::move(states);
+    out.peak_n            = peak_population(out.eval_states);
     out.claimed_c         = total_cost(out.eval_states.back(), prob.w_terminal);
     out.claimed_pd        = static_cast<double>(out.eval_states.back().success_h1_cumul);
     out.claimed_cost =

@@ -1,4 +1,4 @@
-"""End-to-end pytest suite for dts_arena (run with pytest -n 1)."""
+"""End-to-end pytest suite for dts_arena."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 import dts
 import numpy as np
 import pytest
-from dts import arena, branching, ep_wallclock, morphologies
+from dts import arena, branching, ep_wallclock, markov, morphologies
 
 
 def test_catalog_and_synthetic_branching():
@@ -19,7 +19,8 @@ def test_catalog_and_synthetic_branching():
         assert len(branching.get_pattern(f"issue15_seg{nseg}")) == nseg - 1
 
     chain = branching.get_chained_sequence("ep_3p_chain")
-    assert len(chain) >= 4
+    assert [r["nbins"] for r in chain] == [256, 128, 64, 32]
+    assert len({tuple(r["branching"]) for r in chain}) == 4
 
     suite = branching.dts_report_10_tree_suite()
     assert len(suite) == 10
@@ -113,8 +114,8 @@ def test_dp1d_matches_and_bounds_descent_on_gaussian_1d():
     assert ev_dp["real_pd"] == pytest.approx(0.20, abs=0.015)
 
 
-def test_morphologies_t78_red_noise_and_ep_wallclock():
-    # T78 weights (exact + OOD log-odds interpolation)
+def test_morphologies_weights_red_noise_and_ep_wallclock():
+    # Tuned weights (exact + OOD log-odds interpolation)
     w64 = morphologies.load_wlse_weights(64, 10.0, "C")
     assert len(w64) == 10
     assert sum(w64) == pytest.approx(1.0, rel=1e-6)
@@ -132,7 +133,7 @@ def test_morphologies_t78_red_noise_and_ep_wallclock():
     skew = morphologies.skewed_v_null_invariance_check(nbins=64, nprofiles=4096)
     assert skew["delta_p99"] < 0.15
 
-    # EP wall-clock model reflects Probe 4 exact-expf penalty at N=64 vs N=256
+    # EP wall-clock model reflects the exact-expf penalty at N=64 vs N=256
     scored = [100.0] * 10
     p64 = ep_wallclock.predict_ep_wallclock_ratio(
         scored, scored, 64, 10, "boxcar_wlse_oup4", "boxcar_glrt", False
@@ -142,6 +143,26 @@ def test_morphologies_t78_red_noise_and_ep_wallclock():
     )
     assert p64.gpu_total_rel_vs_ref > 1.05
     assert p64_sfu.gpu_total_rel_vs_ref < p64.gpu_total_rel_vs_ref
+    # The WLSE overhead grows with the number of widths
+    assert ep_wallclock.wlse_overhead_ns(64, 10) == pytest.approx(0.426)
+    assert ep_wallclock.wlse_overhead_ns(256, 14) == pytest.approx(0.4932)
+    assert ep_wallclock.wlse_overhead_ns(64, 20, True) > 1.8 * (
+        ep_wallclock.wlse_overhead_ns(64, 10, True)
+    )
+    # Swapping candidate and reference inverts the ALU factor
+    back = ep_wallclock.predict_ep_wallclock_ratio(
+        scored, scored, 64, 10, "boxcar_glrt", "boxcar_wlse_oup4",
+        gpu_score_share=1.0, cpu_boxcar_share=1.0,
+    )
+    there = ep_wallclock.predict_ep_wallclock_ratio(
+        scored, scored, 64, 10, "boxcar_wlse_oup4", "boxcar_glrt",
+        gpu_score_share=1.0, cpu_boxcar_share=1.0,
+    )
+    assert back.cpu_total_rel_vs_ref < 1.0
+    assert back.cpu_total_rel_vs_ref * there.cpu_total_rel_vs_ref == pytest.approx(1.0)
+    assert back.gpu_total_rel_vs_ref * there.gpu_total_rel_vs_ref == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="benchmark"):
+        ep_wallclock.gpu_ns_per_leaf(64, 10, "double_boxcar_glrt")
 
 
 def test_arena_runner_and_outputs(tmp_path: Path):
@@ -163,7 +184,7 @@ def test_arena_runner_and_outputs(tmp_path: Path):
 
 
 def test_descent_docs_contracts_determinism_floors_policies_and_zscores():
-    """Verify every behavioral contract documented in loki/docs/dts.md on CPU."""
+    """Verify every behavioral contract on CPU."""
     bp = np.array([2, 3, 1, 2, 1, 1, 2, 1, 3, 1, 1, 2], dtype=np.float32)
 
     def _make_prob(branching_arr=bp, **kw):
@@ -193,7 +214,7 @@ def test_descent_docs_contracts_determinism_floors_policies_and_zscores():
             c.start_zscores = kw.get("start_zscores", False)
         return c
 
-    # 1. Bit-identical determinism across thread counts (docs/dts.md:488)
+    # 1. Bit-identical determinism across thread counts
     eng1 = dts.BankEngine(_make_prob(), dts.BankConfig())
     bcfg2 = dts.BankConfig()
     bcfg2.nthreads = 2
@@ -240,7 +261,7 @@ def test_descent_docs_contracts_determinism_floors_policies_and_zscores():
     assert len(unreach["thresholds"]) == 0
     assert unreach["claimed_pd"] < 0.30
 
-    # 4. pd_policy="free" vs "pin" on short low-cost tree (docs/dts.md:198)
+    # 4. pd_policy="free" vs "pin" on short low-cost tree
     short_bp = np.array([1, 2, 1, 2, 1, 2, 1, 2], dtype=np.float32)
     pin_r = dts.solve_descent(
         dts.BankEngine(_make_prob(short_bp, snr_final=8.5, min_pd=0.2, ducy_max=0.2, pd_policy="pin"), bcfg2),
@@ -266,4 +287,149 @@ def test_descent_docs_contracts_determinism_floors_policies_and_zscores():
         dts.solve_descent(eng2, _dcfg(fap=1.0))
     with pytest.raises(ValueError, match="start"):
         dts.solve_descent(eng2, _dcfg(start=[1.0, 2.0]))
+    # The false-alarm floor is that of the single boxcar GLRT
+    wlse = _make_prob()
+    wlse.score_mode = "boxcar_wlse_oup4"
+    with pytest.raises(ValueError, match="fap"):
+        dts.solve_descent(dts.BankEngine(wlse, bcfg2), _dcfg(fap=1e-6))
 
+
+def _engine(bp, nthreads=1, exec_mode="cpu", **kw):
+    prob = dts.ThresholdProblem()
+    prob.branching_pattern = np.asarray(bp, dtype=np.float32)
+    prob.nbins = 32
+    prob.snr_final = 8.0
+    prob.min_pd = 0.2
+    prob.wtsp = 1.5
+    for key, value in kw.items():
+        setattr(prob, key, value)
+    cfg = dts.BankConfig()
+    cfg.exec = exec_mode
+    cfg.nthreads = nthreads
+    return dts.BankEngine(prob, cfg)
+
+
+def test_call7_is_the_smallest_shift_that_matches_every_shape():
+    eng = _engine([2, 3, 1, 2, 1, 1, 2, 1])
+    shapes = dts.standard_7_morphologies(32, 8.0)
+    n_h1, seed = 8192, 11
+    gamma = np.linspace(1.5, 6.0, 8, dtype=np.float32)
+    pds = morphologies.shape_pds(eng, gamma, shapes, n_h1, seed)
+    ref_c = eng.evaluate(gamma, n_h0=16384, n_h1=1024, seed=5)["real_c"]
+
+    # Against itself: no shift, no change of cost
+    same = morphologies.compute_call7_and_binder(
+        eng, gamma, pds, shapes, 16384, n_h1, seed, ref_c=ref_c, noise_seed=5
+    )
+    assert abs(same["shift_z"]) < 2e-3
+    np.testing.assert_array_equal(same["unshifted_pds"], pds)
+    assert same["call7_over_c0"] == pytest.approx(1.0, abs=0.01)
+
+    # Far beyond a shift of 2 either way, and tight at the binder
+    sd = eng.simulate_h1_scores_for_profile(shapes[0].profile, 8.0, n_h1, seed + 100).std(axis=1)
+    for offset in (5.0, -5.0):
+        moved = (gamma + offset * sd).astype(np.float32)
+        res = morphologies.compute_call7_and_binder(
+            eng, moved, pds, shapes, 4096, n_h1, seed
+        )
+        assert res["shift_z"] == pytest.approx(offset, abs=0.01)
+        assert np.all(res["shape_pds"] >= pds)
+        binder = res["shape_names"].index(res["binder"])
+        assert res["shape_pds"][binder] == pytest.approx(pds[binder], abs=2.5 / n_h1)
+        np.testing.assert_allclose(
+            morphologies.shape_pds(eng, res["thresholds"], shapes, n_h1, seed),
+            res["shape_pds"],
+            atol=1.5 / n_h1,
+        )
+
+    # maxL/L0 is normalized shape by shape
+    ratio, worst = morphologies.max_l_ratio(2.0, [0.1, 0.4], 1.0, [0.1, 0.1])
+    assert (ratio, worst) == (pytest.approx(2.0), 0)
+
+
+def test_arena_compares_score_modes():
+    rows = arena.run_solver_comparison(
+        pattern_id="issue15_seg8",
+        solvers=["descent", "determine"],
+        score_modes=["boxcar_glrt", "boxcar_wlse_oup4", "tuned-0.78", "double_boxcar_glrt"],
+        nbins=32,
+        snr_final=8.1,
+        min_pd=0.25,
+        nthreads=1,
+        n_h0=4096,
+        n_h1=4096,
+        quick=True,
+    )
+    assert len(rows) == 8
+    ref = rows[0]
+    assert ref["c_over_c0"] == 1.0
+    assert ref["max_l_over_l0"] == pytest.approx(1.0)
+    assert ref["call7_over_c0"] == pytest.approx(1.0, abs=0.05)
+    names = {m.name for m in dts.standard_7_morphologies(32, 8.1)}
+    for row in rows:
+        assert row["status"] == "ok"
+        assert row["call7_over_c0"] > 0.0
+        assert row["max_l_over_l0"] > 0.0
+        assert row["call7_binder"] in names
+        assert row["peak_n"] > 0.0
+        assert row["solve_ms"] > 0.0
+        assert (row["ep_gpu_rel"] is None) == (row["score_mode"] == "double_boxcar_glrt")
+    # determine follows min_pd
+    assert rows[1]["real_pd"] == pytest.approx(0.25, abs=0.08)
+    with pytest.raises(ValueError, match="One-bin"):
+        arena.run_solver_comparison(score_modes=["boxcar_glrt", "cw_2f"])
+
+
+def test_double_profile_and_custom_shapes():
+    spec = dts.DoubleProfileSpec(sep=0.5, amp_ratio=1.0, ducy1=0.08, ducy2=0.08)
+    bp = [2, 1, 2, 1, 1]
+    single = _engine(bp, nbins=64, double_profile=spec)
+    double = _engine(bp, nbins=64, double_profile=spec, score_mode="double_boxcar_glrt")
+    # Two peaks need less signal for the same double-boxcar S/N
+    assert double.bias_snr() < single.bias_snr()
+    # Noise raises a maximum over two equal peaks above the noise-free 8
+    for eng in (single, double):
+        assert 8.0 < eng.simulate_h1_scores(8192, 3)[-1].mean() < 9.2
+    # A shape under test is the same pulse in every score mode
+    pulse = dts.fill_double_profile(64, 0.08, 0.08, 0.5, 1.0)
+    s1 = single.simulate_h1_scores_for_profile(pulse, 8.0, 8192, 4)[-1]
+    s2 = double.simulate_h1_scores_for_profile(pulse, 8.0, 8192, 4)[-1]
+    assert s2.mean() > s1.mean() + 1.0
+    with pytest.raises(ValueError):
+        dts.DoubleProfileSpec(sep=1.5)
+
+
+def test_markov_yardstick_solves_the_coupled_condition():
+    bp = np.array([2.0, 2.5, 1.5, 2.0, 1.5, 1.0, 2.0, 1.0], dtype=np.float32)
+    eng = _engine(bp, score_mode="gaussian_1d", snr_final=7.0, min_pd=0.35)
+    res = markov.solve_markov_yardstick(eng, n_h1=16384, n_h0=8192)
+    assert res["diagnostics"]["kkt_residual"] < 0.1
+    # The score of this mode is a Markov chain: dp1d is its exact optimum
+    best = dts.solve_dp1d(eng)
+    ours, ref = (
+        eng.evaluate(
+            eng.pin_to_target(np.asarray(g, np.float32), 0.35, cal_trials=65536, seed=8),
+            n_h0=65536,
+            n_h1=65536,
+            seed=9,
+        )
+        for g in (res["thresholds"], best["thresholds"])
+    )
+    assert ours["real_pd"] == pytest.approx(0.35, abs=0.01)
+    assert ours["real_c"] == pytest.approx(ref["real_c"], rel=0.03)
+
+
+def test_dp1d_transfer_and_free_terminal_stage():
+    eng = _engine([2, 3, 1, 2, 1, 1, 2, 1], nbins=64)
+    cfg = dts.Dp1DConfig()
+    cfg.transfer_to_max = True
+    res = dts.solve_dp1d(eng, cfg)
+    plain = dts.solve_dp1d(eng)
+    real = eng.evaluate(res["thresholds"], n_h0=16384, n_h1=65536, seed=21)["real_pd"]
+    miss = eng.evaluate(plain["thresholds"], n_h0=16384, n_h1=65536, seed=21)["real_pd"]
+    assert real == pytest.approx(0.2, abs=0.012)
+    assert abs(miss - 0.2) > 2.0 * abs(real - 0.2)
+    # Nothing to cut in one stage whose survivors cost nothing
+    one = dts.solve_dp1d(_engine([3.0], score_mode="gaussian_1d", w_terminal=0.0))
+    assert one["claimed_pd"] == 1.0
+    assert np.isfinite(one["thresholds"]).all()

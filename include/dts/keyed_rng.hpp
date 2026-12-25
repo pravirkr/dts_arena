@@ -75,6 +75,17 @@ public:
         m_state = (acc_mult * m_state) + acc_plus;
     }
 
+    /// advance(kDelta) for a compile-time distance: one multiply-add.
+    template <uint64_t kDelta> DTS_HD void jump() noexcept {
+        constexpr Jump kJump = make_jump(kDelta);
+        m_state              = (kJump.mult * m_state) + (kJump.plus * m_inc);
+    }
+
+    /// LCG state x and increment c: x <- kMult x + c per word.
+    [[nodiscard]] DTS_HD StateType state() const noexcept { return m_state; }
+    [[nodiscard]] DTS_HD StateType increment() const noexcept { return m_inc; }
+    DTS_HD void set_state(StateType state) noexcept { m_state = state; }
+
     DTS_HD static constexpr ResultType min() noexcept {
         return ResultType{0};
     }
@@ -83,6 +94,25 @@ public:
     }
 
 private:
+    /// n steps of the LCG: x <- mult x + plus c.
+    struct Jump {
+        StateType mult{1U};
+        StateType plus{0U};
+    };
+    DTS_HD static constexpr Jump make_jump(uint64_t n) noexcept {
+        Jump out;
+        Jump cur{kMult, 1U};
+        for (; n > 0U; n >>= 1U) {
+            if ((n & 1U) != 0U) {
+                out.mult *= cur.mult;
+                out.plus = (out.plus * cur.mult) + cur.plus;
+            }
+            cur.plus = (cur.mult + 1U) * cur.plus;
+            cur.mult *= cur.mult;
+        }
+        return out;
+    }
+
     StateType m_state{};
     StateType m_inc{};
 };
@@ -258,16 +288,12 @@ inline double upper_normal_quantile_f64(double p) noexcept {
 
 class NormalSampler {
 public:
+    /// One word per draw. Uses AVX-512 or AVX2 when compiled for it, with
+    /// the same bits as the scalar loop (src/core/normal_sampler.cpp).
     static void generate(PCG32& rng,
                          std::span<float> out,
                          float mean,
-                         float stddev) noexcept {
-        const float* __restrict__ lut_ptr = lut().data();
-        float* __restrict__ out_ptr       = out.data();
-        for (SizeType i = 0; i < out.size(); ++i) {
-            out_ptr[i] = normal_from_lut(rng(), lut_ptr, mean, stddev);
-        }
-    }
+                         float stddev) noexcept;
 
     [[nodiscard]] static std::span<const float> lut() {
         std::call_once(s_lut_init_flag, &NormalSampler::init_lut);

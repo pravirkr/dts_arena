@@ -5,7 +5,7 @@
  * @brief Exact mirrored log-odds boxcar widths, erf profile generation, s0
  * normalization, WLSE priors/temperatures, and CPU homoscedastic scorers.
  *
- * Strictly 1-profile homoscedastic (matching loki 82d1ab5 DTS kernels).
+ * Strictly 1-profile homoscedastic (matching the loki DTS kernels).
  */
 
 #include <algorithm>
@@ -15,6 +15,7 @@
 #include <span>
 #include <vector>
 
+#include "dts/double_boxcar.hpp"
 #include "dts/fast_math.hpp"
 #include "dts/problem.hpp"
 #include "dts/types.hpp"
@@ -37,7 +38,7 @@ struct CanonicalWidthPlan {
     bool has_wide{false};
 };
 
-/// Mirrored log-odds floor boxcar width generator (exact loki 82d1ab5 match).
+/// Mirrored log-odds floor boxcar width generator, as in loki.
 std::vector<SizeType>
 generate_box_widths(SizeType nbins, double ducy_max, double wtsp);
 
@@ -64,6 +65,39 @@ void fill_double_profile(std::span<float> profile,
 float compute_profile_s0(std::span<const float> profile,
                          std::span<const SizeType> widths);
 
+/// What the pulsar score modes simulate and score, derived from a problem.
+struct SignalModel {
+    std::vector<float> profile; ///< L2-normalized, nbins values
+    std::vector<SizeType> widths;
+    std::vector<float> wlse_priors; ///< WLSE modes only
+    float s0{1.0F};
+    float double_c2{0.0F}; ///< double-boxcar penalty (that mode only)
+    float bias_snr{0.0F};  ///< profile amplitude added by every segment
+};
+SignalModel make_signal_model(const ThresholdProblem& problem);
+
+/// The one-bin model of the scalar score modes. gaussian_1d: the segments'
+/// mean. cw_2f: the root of their noncentrality, snr_final sqrt(8 / (M + 1)),
+/// so that the standardized final score has mean snr_final.
+SignalModel make_scalar_model(const ThresholdProblem& problem);
+
+/// Per-segment amplitude of @p profile at which the noise-free score of all
+/// nstages + 1 segments is @p target_snr.
+float segment_bias(std::span<const float> profile,
+                   std::span<const SizeType> widths,
+                   ScoreMode mode,
+                   float target_snr,
+                   float double_c2,
+                   SizeType nstages);
+
+/// Per-segment amplitude of a pulse shape under test, at which its single
+/// boxcar S/N over all nstages + 1 segments is @p target_snr. It does not
+/// depend on the score mode, so that all modes are given the same pulse.
+float custom_profile_bias(std::span<const float> profile,
+                          std::span<const SizeType> widths,
+                          float target_snr,
+                          SizeType nstages);
+
 /// Stage temperature tau_s = max(0.5, tau_scale * snr_ref * sqrt((s+2)/(M+1))).
 float wlse_stage_tau(double snr_ref,
                      SizeType stage,
@@ -78,7 +112,7 @@ std::vector<float> compute_wlse_priors(SizeType nbins,
                                        std::span<const float> custom_priors = {});
 
 /// Compute red-noise PSD amplitude q such that the largest-width boxcar null
-/// std equals target_sd under PSD(k) = 1 + q * k^-alpha (EP_joint_pruning.md).
+/// std equals target_sd under PSD(k) = 1 + q * k^-alpha.
 float calibrate_red_noise_q(SizeType nbins,
                             SizeType max_width,
                             double alpha,
@@ -182,7 +216,38 @@ struct BoxcarWlseScorer {
                      int nthreads = 1) const;
 };
 
-/// Score a batch of 1D profiles with boxcar_glrt or WLSE (exposed for parity tests).
+/// Centered circular homoscedastic double-boxcar GLRT scorer (CPU).
+struct DoubleBoxcarScorer {
+    struct Entry {
+        uint32_t k{1};
+        float hb{0.0F};
+        uint32_t stride{1}; ///< of the partner start bins
+        uint8_t flags{0};
+    };
+
+    SizeType nbins{0};
+    SizeType max_k{1};
+    float c2{0.0F};
+    std::vector<Entry> entries;
+
+    DoubleBoxcarScorer() = default;
+    DoubleBoxcarScorer(SizeType nbins_in,
+                       std::span<const SizeType> widths,
+                       float double_c2);
+
+    [[nodiscard]] float score_one(std::span<const float> x,
+                                  float stdnoise,
+                                  std::span<float> psum) const noexcept;
+
+    void score_batch(std::span<const float> folds,
+                     std::span<float> scores,
+                     SizeType nprofiles,
+                     float stdnoise,
+                     int nthreads = 1) const;
+};
+
+/// Score a batch of 1D profiles with any pulsar ScoreMode (exposed for parity
+/// tests). The double-boxcar mode uses lookup_double_c2().
 std::vector<float> score_profiles_cpu(std::span<const float> folds,
                                       SizeType nprofiles,
                                       SizeType nbins,

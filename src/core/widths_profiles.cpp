@@ -1,6 +1,7 @@
 #include "dts/scorer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -142,8 +143,8 @@ void fill_double_profile(std::span<float> profile,
     const double c1     = static_cast<double>(center1);
     const double c2     = std::fmod(c1 + static_cast<double>(sep), 1.0);
     const double db     = 1.0 / static_cast<double>(nbins);
-    // Match peak heights 1.0 and amp_ratio (Gaussian density peak 1/(s*sqrt(2pi))
-    // scaled by s so bin-integrated density matches EP_joint_pruning.md).
+    // Peak heights 1 and amp_ratio: the bin integral of A exp(-x^2 / (2 s^2))
+    // is sqrt(2 pi) A s times the erf difference.
     const double scale1 = s1 * std::sqrt(2.0 * std::numbers::pi);
     const double scale2 =
         static_cast<double>(amp_ratio) * s2 * std::sqrt(2.0 * std::numbers::pi);
@@ -192,6 +193,194 @@ float compute_profile_s0(std::span<const float> profile,
     std::vector<float> psum(n + scorer.max_k);
     const float s0 = scorer.score_one(p_zm, 1.0F, psum);
     return (s0 > 0.0F) ? s0 : 1.0F;
+}
+
+SignalModel make_signal_model(const ThresholdProblem& problem) {
+    if (!is_pulsar_mode(problem.score_mode)) {
+        throw std::invalid_argument(
+            "make_signal_model: requires a pulsar ScoreMode");
+    }
+    SignalModel model;
+    model.profile.assign(problem.nbins, 0.0F);
+    if (!problem.custom_profile.empty()) {
+        std::ranges::copy(problem.custom_profile, model.profile.begin());
+    } else if (problem.double_profile.has_value()) {
+        const auto& spec = *problem.double_profile;
+        fill_double_profile(model.profile, problem.nbins, spec.ducy1,
+                            spec.ducy2, spec.sep, spec.amp_ratio);
+    } else {
+        fill_erf_profile(model.profile, problem.nbins, problem.ref_ducy);
+    }
+    model.widths =
+        generate_box_widths(problem.nbins, problem.ducy_max, problem.wtsp);
+    model.s0 = compute_profile_s0(model.profile, model.widths);
+    if (problem.score_mode == ScoreMode::kDoubleBoxcarGlrt) {
+        model.double_c2 = lookup_double_c2(problem.nbins, model.widths);
+    }
+    if (is_wlse_mode(problem.score_mode)) {
+        model.wlse_priors =
+            compute_wlse_priors(problem.nbins, model.widths, problem.score_mode,
+                                problem.wlse_priors);
+    }
+    model.bias_snr =
+        segment_bias(model.profile, model.widths, problem.score_mode,
+                     problem.snr_final, model.double_c2, problem.nstages());
+    return model;
+}
+
+SignalModel make_scalar_model(const ThresholdProblem& problem) {
+    SignalModel model;
+    model.profile.assign(1, 1.0F);
+    const auto nseg = static_cast<double>(problem.nstages() + 1);
+    const auto snr  = static_cast<double>(problem.snr_final);
+    model.bias_snr  = static_cast<float>(
+        problem.score_mode == ScoreMode::kCw2F
+             ? std::sqrt(snr * std::sqrt(8.0 / nseg))
+             : snr / std::sqrt(nseg));
+    return model;
+}
+
+float segment_bias(std::span<const float> profile,
+                   std::span<const SizeType> widths,
+                   ScoreMode mode,
+                   float target_snr,
+                   float double_c2,
+                   SizeType nstages) {
+    const float amplitude =
+        mode == ScoreMode::kDoubleBoxcarGlrt
+            ? double_boxcar_amplitude(profile, widths, target_snr, double_c2)
+            : static_cast<float>(
+                  static_cast<double>(target_snr) /
+                  static_cast<double>(compute_profile_s0(profile, widths)));
+    return amplitude / static_cast<float>(std::sqrt(nstages + 1));
+}
+
+float custom_profile_bias(std::span<const float> profile,
+                          std::span<const SizeType> widths,
+                          float target_snr,
+                          SizeType nstages) {
+    return segment_bias(profile, widths, ScoreMode::kBoxcarGlrt, target_snr,
+                        0.0F, nstages);
+}
+
+namespace {
+
+/// c2 at a per-stage false-alarm quantile of 0.1, by log2(nbins).
+struct DoubleC2Node {
+    double log2_nbins;
+    float c2;
+};
+constexpr std::array<DoubleC2Node, 7> kDoubleC2Table = {{
+    {4.0, 3.44F},
+    {5.0, 4.56F},
+    {6.0, 5.66F},
+    {7.0, 6.80F},
+    {8.0, 7.92F},
+    {9.0, 9.14F},
+    {10.0, 10.42F},
+}};
+
+} // namespace
+
+float lookup_double_c2(SizeType nbins,
+                       std::span<const SizeType> widths) noexcept {
+    const bool has_pair = std::ranges::any_of(
+        widths, [&](SizeType w) { return 2 * w <= nbins / 2; });
+    if (!has_pair || nbins < 4) {
+        return 0.0F;
+    }
+    const double x = std::log2(static_cast<double>(nbins));
+    if (x <= kDoubleC2Table.front().log2_nbins) {
+        return kDoubleC2Table.front().c2;
+    }
+    for (SizeType i = 1; i < kDoubleC2Table.size(); ++i) {
+        const auto& lo = kDoubleC2Table[i - 1];
+        const auto& hi = kDoubleC2Table[i];
+        if (x <= hi.log2_nbins) {
+            const double t =
+                (x - lo.log2_nbins) / (hi.log2_nbins - lo.log2_nbins);
+            return static_cast<float>(((1.0 - t) * static_cast<double>(lo.c2)) +
+                                      (t * static_cast<double>(hi.c2)));
+        }
+    }
+    return kDoubleC2Table.back().c2;
+}
+
+DoubleProfileScores double_profile_scores(std::span<const float> profile,
+                                          std::span<const SizeType> widths) {
+    const SizeType n = profile.size();
+    double mean      = 0.0;
+    for (const float x : profile) {
+        mean += static_cast<double>(x);
+    }
+    mean /= static_cast<double>(n);
+    std::vector<double> pc((2 * n) + 1, 0.0);
+    for (SizeType i = 0; i < 2 * n; ++i) {
+        pc[i + 1] = pc[i] + (static_cast<double>(profile[i % n]) - mean);
+    }
+    const auto n_d = static_cast<double>(n);
+    DoubleProfileScores out;
+    for (const auto& entry : build_canonical_widths(widths, n).entries) {
+        const SizeType k  = entry.k;
+        const auto k_d    = static_cast<double>(k);
+        const double norm = std::sqrt(n_d / (k_d * (n_d - k_d)));
+        double c1         = pc[k];
+        double c_min      = pc[k];
+        SizeType i_max    = 0;
+        for (SizeType i = 1; i < n; ++i) {
+            const double c = pc[i + k] - pc[i];
+            if (c > c1) {
+                c1    = c;
+                i_max = i;
+            }
+            c_min = std::min(c_min, c);
+        }
+        if ((entry.flags & kCanonNeedNeg) != 0U) {
+            out.z1 = std::max(out.z1, -c_min * norm);
+        }
+        if ((entry.flags & kCanonNeedPos) == 0U) {
+            continue;
+        }
+        out.z1 = std::max(out.z1, c1 * norm);
+        if (2 * k > n / 2) {
+            continue;
+        }
+        const auto arc    = static_cast<uint32_t>(n - (2 * k) + 1);
+        const uint32_t sp = double_partner_stride(static_cast<uint32_t>(n),
+                                                  static_cast<uint32_t>(k));
+        const double v0   = n_d - (2.0 * k_d);
+        for (uint32_t t = 0; t < double_partner_count(arc, sp); ++t) {
+            const SizeType j =
+                (i_max + k + double_partner_offset(t, sp, arc)) % n;
+            const double c2   = pc[j + k] - pc[j];
+            const double csum = c1 + c2;
+            // Both fitted amplitudes must be positive.
+            if ((c1 * v0) + (csum * k_d) > 0.0 &&
+                (c2 * v0) + (csum * k_d) > 0.0) {
+                out.s2 = std::max(out.s2, (((c1 * c1) + (c2 * c2)) / k_d) +
+                                              ((csum * csum) / v0));
+            }
+        }
+    }
+    return out;
+}
+
+float double_boxcar_amplitude(std::span<const float> profile,
+                              std::span<const SizeType> widths,
+                              float target_snr,
+                              float c2) {
+    const auto [z1, s2] = double_profile_scores(profile, widths);
+    if (z1 <= 0.0 && s2 <= 0.0) {
+        throw std::invalid_argument(
+            "double_boxcar_amplitude: the reference profile has no positive "
+            "single or double boxcar score (constant profile?)");
+    }
+    const auto t   = static_cast<double>(target_snr);
+    double a       = z1 > 0.0 ? t / z1 : t;
+    if (s2 > 0.0) {
+        a = std::min(a, std::sqrt(((t * t) + static_cast<double>(c2)) / s2));
+    }
+    return static_cast<float>(a);
 }
 
 float wlse_stage_tau(double snr_ref,

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/cpu_trials.hpp"
 #include "dts/bank.hpp"
 #include "dts/solver.hpp"
 #include "dts/types.hpp"
@@ -128,15 +129,8 @@ std::pair<SizeType, SizeType> tighten_schedule(std::vector<float>& thresholds,
 
 /// Lightweight CPU fold simulator & scorer helper shared by CPU DP solvers.
 struct CpuFoldSim {
-    const ThresholdProblem& prob;
+    detail::CpuTrials trials;
     SizeType nbins{1};
-    SizeType nstages{0};
-    float bias_snr{0.0F};
-    std::vector<float> profile;
-    std::vector<SizeType> widths;
-    std::vector<float> wlse_priors;
-    BoxcarGlrtScorer glrt;
-    BoxcarWlseScorer wlse;
 
     explicit CpuFoldSim(const BankEngine& engine);
 

@@ -29,8 +29,7 @@ SharedPassOutput run_shared_pass(const BankEngine& engine,
         std::min<SizeType>(SizeType{16} * nh0, SizeType{1} << 20U);
     const int nthreads     = std::max(cfg.nthreads, 1);
     const double w_term    = static_cast<double>(prob.w_terminal);
-    // Minimum H0 survivor count floor in DP state pass rate (8 per 1024;
-    // docs/dts.md:174). Survivor folds still keep the actual survivors.
+    // Minimum H0 survivor count floor in DP state pass rate (8 per 1024). Survivor folds still keep the actual survivors.
     const SizeType h0_floor =
         std::max<SizeType>(SizeType{1}, (SizeType{8} * nh0) / SizeType{1024});
 
@@ -40,7 +39,7 @@ SharedPassOutput run_shared_pass(const BankEngine& engine,
     auto h1_scores = engine.simulate_h1_scores(
         nh1, rng::derive_seed(pass_seed, 0x54A2ED01ULL));
 
-    // Compute p99 of final stage for threshold grid upper bound (docs/dts.md:52)
+    // Compute p99 of final stage for threshold grid upper bound
     std::vector<float> last_row(h1_scores.begin() +
                                     static_cast<std::ptrdiff_t>((nstages - 1) * nh1),
                                 h1_scores.end());

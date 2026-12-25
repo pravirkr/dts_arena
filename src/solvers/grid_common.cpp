@@ -490,20 +490,8 @@ std::pair<SizeType, SizeType> tighten_schedule(std::vector<float>& thresholds,
 }
 
 CpuFoldSim::CpuFoldSim(const BankEngine& engine)
-    : prob(engine.problem()),
-      nbins(engine.nbins()),
-      nstages(engine.nstages()),
-      bias_snr(engine.bias_snr()),
-      profile(engine.profile().begin(), engine.profile().end()),
-      widths(engine.widths().begin(), engine.widths().end()),
-      wlse_priors(engine.wlse_priors().begin(), engine.wlse_priors().end()) {
-    if (is_pulsar_mode(prob.score_mode)) {
-        glrt = BoxcarGlrtScorer(nbins, widths);
-        if (is_wlse_mode(prob.score_mode)) {
-            wlse = BoxcarWlseScorer(nbins, widths, wlse_priors);
-        }
-    }
-}
+    : trials(engine.problem()),
+      nbins(trials.nbins()) {}
 
 void CpuFoldSim::init_folds(std::vector<float>& out,
                             SizeType ntrials,
@@ -512,27 +500,14 @@ void CpuFoldSim::init_folds(std::vector<float>& out,
                             uint32_t purpose,
                             uint32_t branch_tag) const {
     out.resize(ntrials * nbins);
+    std::vector<float> noise(trials.noise_size());
+    const auto& signal = trials.signal();
     for (SizeType t = 0; t < ntrials; ++t) {
         auto gen = rng::make_keyed_pcg32(seed, purpose, 0U, 0U, branch_tag,
                                          static_cast<uint32_t>(t));
-        float* dst = out.data() + (t * nbins);
-        if (prob.score_mode == ScoreMode::kCw2F) {
-            std::array<float, 4> z{};
-            rng::NormalSampler::generate(gen, z, 0.0F, 1.0F);
-            if (is_h1) {
-                z[0] += bias_snr;
-            }
-            dst[0] = (z[0] * z[0]) + (z[1] * z[1]) + (z[2] * z[2]) +
-                     (z[3] * z[3]);
-        } else {
-            rng::NormalSampler::generate(gen, std::span<float>(dst, nbins),
-                                         0.0F, 1.0F);
-            if (is_h1) {
-                for (SizeType j = 0; j < nbins; ++j) {
-                    dst[j] += profile[j] * bias_snr;
-                }
-            }
-        }
+        trials.add_segment(gen, nullptr, signal.profile,
+                           is_h1 ? signal.bias_snr : 0.0F, noise,
+                           out.data() + (t * nbins));
     }
 }
 
@@ -552,6 +527,8 @@ void CpuFoldSim::advance_and_score(const std::vector<float>& prev_folds,
     out_scores.resize(ntrials);
     const auto stage_u = static_cast<uint32_t>(istage);
     const auto nprev_u = static_cast<uint32_t>(n_prev);
+    std::vector<float> noise(trials.noise_size());
+    const auto& signal = trials.signal();
 
     for (SizeType t = 0; t < ntrials; ++t) {
         const auto tu = static_cast<uint32_t>(t);
@@ -565,47 +542,11 @@ void CpuFoldSim::advance_and_score(const std::vector<float>& prev_folds,
         }
         auto gen = rng::make_keyed_pcg32(seed, purpose, stage_u, parent_tag,
                                          target_tag, tu);
-        const float* in_ptr = prev_folds.data() + (static_cast<SizeType>(src) * nbins);
-        float* out_ptr      = out_folds.data() + (t * nbins);
-        if (prob.score_mode == ScoreMode::kCw2F) {
-            std::array<float, 4> z{};
-            rng::NormalSampler::generate(gen, z, 0.0F, 1.0F);
-            if (is_h1) {
-                z[0] += bias_snr;
-            }
-            out_ptr[0] = in_ptr[0] + (z[0] * z[0]) + (z[1] * z[1]) +
-                         (z[2] * z[2]) + (z[3] * z[3]);
-        } else {
-            rng::NormalSampler::generate(gen, std::span<float>(out_ptr, nbins),
-                                         0.0F, 1.0F);
-            const float sc = is_h1 ? bias_snr : 0.0F;
-            for (SizeType j = 0; j < nbins; ++j) {
-                out_ptr[j] += in_ptr[j] + (sc * profile[j]);
-            }
-        }
+        trials.add_segment(gen, prev_folds.data() + (src * nbins),
+                           signal.profile, is_h1 ? signal.bias_snr : 0.0F,
+                           noise, out_folds.data() + (t * nbins));
     }
-
-    const float nseg_f = static_cast<float>(istage + 2);
-    if (prob.score_mode == ScoreMode::kBoxcarGlrt) {
-        glrt.score_batch(out_folds, out_scores, ntrials, std::sqrt(nseg_f),
-                         nthreads);
-    } else if (is_wlse_mode(prob.score_mode)) {
-        const float tau = wlse_stage_tau(prob.snr_final, istage, nstages,
-                                         prob.wlse_tau_scale);
-        wlse.score_batch(out_folds, out_scores, ntrials, std::sqrt(nseg_f), tau,
-                         nthreads);
-    } else if (prob.score_mode == ScoreMode::kGaussian1D) {
-        const float inv_sd = 1.0F / std::sqrt(nseg_f);
-        for (SizeType t = 0; t < ntrials; ++t) {
-            out_scores[t] = out_folds[t] * inv_sd;
-        }
-    } else {
-        const float mean   = 4.0F * nseg_f;
-        const float inv_sd = 1.0F / std::sqrt(8.0F * nseg_f);
-        for (SizeType t = 0; t < ntrials; ++t) {
-            out_scores[t] = (out_folds[t] - mean) * inv_sd;
-        }
-    }
+    trials.score_stage(out_folds, out_scores, ntrials, istage, nthreads);
 }
 
 SolverResult finalize_grid_solution(const BankEngine& engine,
@@ -686,13 +627,7 @@ SolverResult finalize_grid_solution(const BankEngine& engine,
         out.claimed_pd > 0.0
             ? (out.claimed_c / out.claimed_pd)
             : std::numeric_limits<double>::max();
-    double peak = 0.0;
-    for (const auto& st : out.eval_states) {
-        if (!st.is_empty) {
-            peak = std::max(peak, static_cast<double>(st.complexity));
-        }
-    }
-    out.peak_n     = peak;
+    out.peak_n     = peak_population(out.eval_states);
     out.thresholds = std::move(best);
     out.diagnostics.emplace_back("search_c", search_c);
     out.diagnostics.emplace_back("search_pd", search_pd);

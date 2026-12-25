@@ -1,8 +1,8 @@
-"""DTS Benchmark Arena CLI & Paper 2 Comparison Harness.
+"""Benchmark arena CLI: compares solvers and score modes on one problem.
 
-Runs solvers across catalog & synthetic branching patterns, score modes
-(boxcar_glrt, wlse_oup4, wlse_ush6, T78, gaussian_1d, cw_2f), 7 morphologies,
-OOD, and red noise; writes JSON/CSV summaries and comparison plots.
+Every arm is a (score mode, solver) pair, pinned to the same Pd on the
+reference pulse and graded on fresh trials. The first arm is the reference of
+all ratios. Writes JSON and CSV summaries and a comparison plot.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,9 @@ from . import (
     ThresholdProblem,
     branching,
     ep_wallclock,
+    generate_box_widths,
     markov,
+    morphologies,
     solve_descent,
     solve_determine,
     solve_dp1d,
@@ -34,6 +37,29 @@ from . import (
     solve_robust,
     solve_shared,
 )
+
+
+@dataclass(frozen=True)
+class ScoreArm:
+    """A score mode with its WLSE settings."""
+
+    score_mode: str
+    tau_scale: float = 1.0
+    weights: str | None = None  # column of data/wlse_weights.json
+
+
+SCORE_ARMS: dict[str, ScoreArm] = {
+    "boxcar_glrt": ScoreArm("boxcar_glrt"),
+    "double_boxcar_glrt": ScoreArm("double_boxcar_glrt"),
+    "boxcar_wlse_oup4": ScoreArm("boxcar_wlse_oup4"),
+    "boxcar_wlse_ush6": ScoreArm("boxcar_wlse_ush6"),
+    "tuned-0.78": ScoreArm("boxcar_wlse_oup4", tau_scale=0.78, weights="C"),
+    "gaussian_1d": ScoreArm("gaussian_1d"),
+    "cw_2f": ScoreArm("cw_2f"),
+}
+# Noise trials of every pinned cost.
+PIN_SEED = 0xA4E0A003
+_SCALAR_MODES = ("gaussian_1d", "cw_2f")
 
 
 def run_single_solver(
@@ -82,7 +108,7 @@ def run_single_solver(
 
     if solver == "determine":
         nstages = engine.nstages()
-        p_step = float(0.10 ** (1.0 / nstages))
+        p_step = float(engine.problem.min_pd ** (1.0 / nstages))
         sp = np.full(nstages, p_step, dtype=np.float32)
         return solve_determine(engine, sp, ntrials=1024 if quick else 4096)
 
@@ -99,6 +125,35 @@ def run_single_solver(
     raise ValueError(f"Unknown solver: {solver}")
 
 
+def _load_pattern(pattern_id: str, snr_final: float) -> tuple[np.ndarray, float]:
+    """Branching pattern of an id, and the S/N the 10-tree suite fixes for it."""
+    if pattern_id == "cw_89":
+        return branching.cw_89_stage(), snr_final
+    suite = branching.dts_report_10_tree_suite()
+    if pattern_id in suite:
+        return suite[pattern_id]["branching"], suite[pattern_id]["snr_final"]
+    return branching.get_pattern(pattern_id), snr_final
+
+
+def _ep_ratio(
+    stage_scored: Any, ref: dict[str, Any], nbins: int, nwidths: int, score_mode: str
+) -> tuple[float | None, float | None]:
+    """(GPU, CPU) EP wall-clock ratio, None for scores without a benchmark."""
+    try:
+        pred = ep_wallclock.predict_ep_wallclock_ratio(
+            stage_scored,
+            ref["stage_scored"],
+            nbins=nbins,
+            nwidths=nwidths,
+            cand_score_mode=score_mode,
+            ref_score_mode=ref["score_mode"],
+            ref_nwidths=ref["nwidths"],
+        )
+    except ValueError:
+        return None, None
+    return pred.gpu_total_rel_vs_ref, pred.cpu_total_rel_vs_ref
+
+
 def run_solver_comparison(
     pattern_id: str = "issue15_seg16",
     solvers: list[str] | None = None,
@@ -112,98 +167,156 @@ def run_solver_comparison(
     n_h1: int = 1 << 16,
     seed: int = 7139,
     quick: bool = False,
+    score_modes: list[str] | None = None,
+    wtsp: float = 1.5,
+    ducy_max: float = 0.3,
 ) -> list[dict[str, Any]]:
-    """Grade multiple solvers on the exact same problem & fresh-bank ruler."""
+    """Grade solvers, and score modes, on one problem and one set of trials.
+
+    ``score_modes`` (names of :data:`SCORE_ARMS`) overrides ``score_mode``. The
+    first mode with the first solver that returns a schedule is the reference:
+
+    - ``c_over_c0``: noise cost at equal Pd on the reference pulse;
+    - ``call7_over_c0``: noise cost once all 7 shapes are detected at least as
+      often as by the reference, and ``call7_binder``, the shape that sets it;
+    - ``max_l_over_l0``: worst ratio of C / Pd over the 7 shapes;
+    - ``ep_gpu_rel``, ``ep_cpu_rel``: predicted EP search wall-clock ratio.
+
+    The shape columns are None for the one-bin score modes.
+    """
     if solvers is None:
         solvers = ["descent", "shared", "robust", "improved", "improved_cal"]
+    modes = [score_mode] if score_modes is None else list(score_modes)
+    unknown = [m for m in modes if m not in SCORE_ARMS]
+    if unknown:
+        raise ValueError(f"Unknown score modes {unknown}. Available: {list(SCORE_ARMS)}")
+    if len(modes) > 1 and any(m in _SCALAR_MODES for m in modes):
+        raise ValueError("One-bin score modes have another signal: run them alone")
 
-    if pattern_id == "cw_89":
-        bp = branching.cw_89_stage()
-    elif pattern_id in branching.dts_report_10_tree_suite():
-        suite_entry = branching.dts_report_10_tree_suite()[pattern_id]
-        bp = suite_entry["branching"]
-        snr_final = suite_entry["snr_final"]
-    else:
-        bp = branching.get_pattern(pattern_id)
-
-    prob = ThresholdProblem()
-    prob.branching_pattern = bp
-    prob.nbins = nbins
-    prob.snr_final = snr_final
-    prob.min_pd = min_pd
-    prob.w_terminal = 1.0
-    prob.score_mode = score_mode
-    prob.seed = seed
-
-    bcfg = BankConfig()
-    bcfg.exec = exec_mode
-    bcfg.nthreads = nthreads
-    eng = BankEngine(prob, bcfg)
-
+    bp, snr_final = _load_pattern(pattern_id, snr_final)
     rows: list[dict[str, Any]] = []
-    ref_stage_scored = None
-    ref_c = None
-    widths = list(eng.widths()) if eng.nbins() >= 4 else [1]
+    ref: dict[str, Any] | None = None
 
-    for s_name in solvers:
-        res = run_single_solver(s_name, eng, nthreads=nthreads, quick=quick)
-        thr = np.asarray(res["thresholds"], dtype=np.float32)
-        if thr.size == 0:
-            rows.append({"solver": s_name, "pattern": pattern_id, "status": "no_path"})
-            continue
+    for mode in modes:
+        arm = SCORE_ARMS[mode]
+        prob = ThresholdProblem()
+        prob.branching_pattern = bp
+        prob.nbins = nbins
+        prob.snr_final = snr_final
+        prob.min_pd = min_pd
+        prob.w_terminal = 1.0
+        prob.wtsp = wtsp
+        prob.ducy_max = ducy_max
+        prob.score_mode = arm.score_mode
+        prob.wlse_tau_scale = arm.tau_scale
+        if arm.weights is not None:
+            prob.wlse_priors = morphologies.load_wlse_weights(
+                nbins,
+                snr_final,
+                arm.weights,
+                widths=list(generate_box_widths(nbins, ducy_max, wtsp)),
+            )
+        prob.seed = seed
 
-        ev = eng.evaluate(
-            thr,
-            n_h0=n_h0,
-            n_h1=n_h1,
-            seed=0xA4E0A001,
-            claimed_c=float(res["claimed_c"]),
-            claimed_pd=float(res["claimed_pd"]),
-        )
-        # Pinned matched-Pd cost for apples-to-apples C/C0
-        thr_pin = eng.pin_to_target(
-            thr, min_pd, cal_trials=min(n_h1, 32768), seed=0xA4E0A002
-        )
-        ev_pin = eng.evaluate(thr_pin, n_h0=n_h0, n_h1=n_h1, seed=0xA4E0A003)
+        bcfg = BankConfig()
+        bcfg.exec = exec_mode
+        bcfg.nthreads = nthreads
+        eng = BankEngine(prob, bcfg)
+        pulsar = arm.score_mode not in _SCALAR_MODES
+        shapes = morphologies.standard_7_morphologies(nbins, snr_final) if pulsar else []
+        nwidths = len(eng.widths())
 
-        if ref_c is None:
-            ref_c = ev_pin["real_c"]
-            ref_stage_scored = ev_pin["stage_scored"]
-
-        ep_pred = ep_wallclock.predict_ep_wallclock_ratio(
-            ev_pin["stage_scored"],
-            ref_stage_scored,
-            nbins=nbins,
-            nwidths=len(widths),
-            cand_score_mode=score_mode,
-            ref_score_mode=score_mode,
-        )
-
-        rows.append(
-            {
+        for s_name in solvers:
+            row: dict[str, Any] = {
                 "pattern": pattern_id,
                 "solver": s_name,
                 "exec": exec_mode,
-                "score_mode": score_mode,
-                "nbins": nbins,
+                "score_mode": mode,
+                "nbins": eng.nbins(),
                 "snr_final": snr_final,
-                "claimed_c": float(res["claimed_c"]),
-                "claimed_pd": float(res["claimed_pd"]),
-                "real_c": float(ev["real_c"]),
-                "real_pd": float(ev["real_pd"]),
-                "real_pd_se": float(ev["real_pd_se"]),
-                "wc_c_error": float(ev["wc_c_error"]),
-                "wc_pd_error": float(ev["wc_pd_error"]),
-                "pinned_c": float(ev_pin["real_c"]),
-                "c_over_c0": float(ev_pin["real_c"] / max(ref_c, 1e-9)),
-                "peak_n": float(ev["peak_n"]),
-                "solve_ms": float(res["telemetry"]["solve_ms"]),
-                "host_gpu_syncs": int(res["telemetry"].get("host_gpu_syncs", 0)),
-                "peak_vram_mb": float(res["telemetry"].get("peak_vram_bytes", 0)) / (1024**2),
-                "ep_gpu_rel": ep_pred.gpu_total_rel_vs_ref,
-                "ep_cpu_rel": ep_pred.cpu_total_rel_vs_ref,
+                "min_pd": min_pd,
             }
-        )
+            res = run_single_solver(s_name, eng, nthreads=nthreads, quick=quick)
+            thr = np.asarray(res["thresholds"], dtype=np.float32)
+            if thr.size == 0:
+                rows.append(row | {"status": "no_path"})
+                continue
+
+            ev = eng.evaluate(
+                thr,
+                n_h0=n_h0,
+                n_h1=n_h1,
+                seed=0xA4E0A001,
+                claimed_c=float(res["claimed_c"]),
+                claimed_pd=float(res["claimed_pd"]),
+            )
+            # Costs are compared at equal Pd on the reference pulse.
+            thr_pin = eng.pin_to_target(
+                thr, min_pd, cal_trials=min(n_h1, 32768), seed=0xA4E0A002
+            )
+            ev_pin = eng.evaluate(thr_pin, n_h0=n_h0, n_h1=n_h1, seed=PIN_SEED)
+            pinned_c = float(ev_pin["real_c"])
+            if ref is None:
+                ref = {
+                    "c": pinned_c,
+                    "stage_scored": ev_pin["stage_scored"],
+                    "score_mode": arm.score_mode,
+                    "nwidths": nwidths,
+                    "pds": morphologies.shape_pds(eng, thr_pin, shapes, n_h1),
+                }
+
+            shape_cols: dict[str, Any] = {
+                "call7_over_c0": None,
+                "call7_binder": None,
+                "max_l_over_l0": None,
+                "max_l_shape": None,
+            }
+            if shapes:
+                call7 = morphologies.compute_call7_and_binder(
+                    eng,
+                    thr_pin,
+                    ref["pds"],
+                    shapes,
+                    n_h0=n_h0,
+                    n_h1=n_h1,
+                    ref_c=ref["c"],
+                    noise_seed=PIN_SEED,
+                )
+                max_l, worst = morphologies.max_l_ratio(
+                    pinned_c, call7["unshifted_pds"], ref["c"], ref["pds"]
+                )
+                shape_cols = {
+                    "call7_over_c0": call7["call7_over_c0"],
+                    "call7_binder": call7["binder"],
+                    "max_l_over_l0": max_l,
+                    "max_l_shape": shapes[worst].name,
+                }
+            ep_gpu, ep_cpu = _ep_ratio(
+                ev_pin["stage_scored"], ref, nbins, nwidths, arm.score_mode
+            )
+            telemetry = res["telemetry"]
+            rows.append(
+                row
+                | {
+                    "status": "ok",
+                    "claimed_c": float(res["claimed_c"]),
+                    "claimed_pd": float(res["claimed_pd"]),
+                    "real_c": float(ev["real_c"]),
+                    "real_pd": float(ev["real_pd"]),
+                    "real_pd_se": float(ev["real_pd_se"]),
+                    "wc_c_error": float(ev["wc_c_error"]),
+                    "wc_pd_error": float(ev["wc_pd_error"]),
+                    "pinned_c": pinned_c,
+                    "c_over_c0": pinned_c / ref["c"],
+                    **shape_cols,
+                    "peak_n": float(ev["peak_n"]),
+                    "solve_ms": float(telemetry["solve_ms"]),
+                    "host_gpu_syncs": int(telemetry.get("host_gpu_syncs", 0)),
+                    "peak_vram_mb": float(telemetry.get("peak_vram_bytes", 0)) / (1024**2),
+                    "ep_gpu_rel": ep_gpu,
+                    "ep_cpu_rel": ep_cpu,
+                }
+            )
     return rows
 
 
@@ -229,7 +342,10 @@ def save_results_and_plot(rows: list[dict[str, Any]], outdir: Path) -> None:
             matplotlib.use("Agg")
             import matplotlib.pyplot as plt
 
-            names = [r["solver"] for r in valid]
+            multi = len({r["score_mode"] for r in valid}) > 1
+            names = [
+                f"{r['solver']}\n{r['score_mode']}" if multi else r["solver"] for r in valid
+            ]
             c_ratio = [r["c_over_c0"] for r in valid]
             wc_pd = [r["wc_pd_error"] * 100.0 for r in valid]
             solve_ms = [r["solve_ms"] for r in valid]
@@ -270,7 +386,16 @@ def main() -> None:
     parser.add_argument("--nbins", type=int, default=64)
     parser.add_argument("--snr-final", type=float, default=10.0)
     parser.add_argument("--min-pd", type=float, default=0.10)
-    parser.add_argument("--score-mode", default="boxcar_glrt")
+    parser.add_argument(
+        "--score-modes",
+        "--score-mode",
+        nargs="+",
+        choices=list(SCORE_ARMS),
+        default=["boxcar_glrt"],
+        help="The first one, with the first solver, is the reference.",
+    )
+    parser.add_argument("--wtsp", type=float, default=1.5)
+    parser.add_argument("--ducy-max", type=float, default=0.3)
     parser.add_argument("--exec", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--nthreads", type=int, default=2)
     parser.add_argument("--n-h0", type=int, default=1 << 16)
@@ -285,7 +410,9 @@ def main() -> None:
         nbins=args.nbins,
         snr_final=args.snr_final,
         min_pd=args.min_pd,
-        score_mode=args.score_mode,
+        score_modes=args.score_modes,
+        wtsp=args.wtsp,
+        ducy_max=args.ducy_max,
         exec_mode=args.exec,
         nthreads=args.nthreads,
         n_h0=args.n_h0,
@@ -295,13 +422,22 @@ def main() -> None:
     save_results_and_plot(rows, args.outdir)
     print(f"Wrote {len(rows)} rows to {args.outdir}")
     for r in rows:
-        if "real_c" in r:
-            print(
-                f"  {r['solver']:14s} C_pin={r['pinned_c']:9.1f} (C/C0={r['c_over_c0']:.3f}) "
-                f"Pd={r['real_pd']:.4f} (wc={r['wc_pd_error']*100:+5.1f}%) "
-                f"peak_n={r['peak_n']:8.1f} solve={r['solve_ms']:7.1f}ms "
-                f"EP_gpu={r['ep_gpu_rel']:.3f}"
-            )
+        name = f"{r['score_mode']:18s} {r['solver']:12s}"
+        if r["status"] != "ok":
+            print(f"  {name} {r['status']}")
+            continue
+        shape = (
+            f"Call7={r['call7_over_c0']:.3f} ({r['call7_binder']}) "
+            f"maxL/L0={r['max_l_over_l0']:.3f} "
+            if r["call7_over_c0"] is not None
+            else ""
+        )
+        ep = f"EP_gpu={r['ep_gpu_rel']:.3f}" if r["ep_gpu_rel"] is not None else "EP_gpu=n/a"
+        print(
+            f"  {name} C/C0={r['c_over_c0']:.3f} {shape}"
+            f"Pd={r['real_pd']:.4f} (wc={r['wc_pd_error'] * 100:+5.1f}%) "
+            f"peak_n={r['peak_n']:.1f} solve={r['solve_ms']:.1f}ms {ep}"
+        )
 
 
 if __name__ == "__main__":

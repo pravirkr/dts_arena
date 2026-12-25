@@ -28,7 +28,7 @@ struct MorphologySpec {
 };
 
 /// Build the standard 7-morphology test suite for a given nbins and target_snr
-/// (EP_joint_pruning.md: ref10, nar02, del1, wid28, wid45, dblS, dblA).
+/// (ref10, nar02, del1, wid28, wid45, dblS, dblA).
 std::vector<MorphologySpec> standard_7_morphologies(SizeType nbins,
                                                     float target_snr);
 

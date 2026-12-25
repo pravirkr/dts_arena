@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -201,6 +202,14 @@ PYBIND11_MODULE(_dts, m) {
         py::arg("wlse_sfu_exp") = false, py::arg("nthreads") = 1,
         py::arg("device_id") = 0);
 
+    m.def(
+        "lookup_double_c2",
+        [](dts::SizeType nbins, const std::vector<dts::SizeType>& widths) {
+            return dts::lookup_double_c2(nbins, widths);
+        },
+        py::arg("nbins"), py::arg("widths"),
+        "Penalty of the double-boxcar score against the single one.");
+
     m.def("normal_lut", []() {
         const auto lut = dts::rng::NormalSampler::lut();
         return vec_to_np_f32(std::vector<float>(lut.begin(), lut.end()));
@@ -216,6 +225,24 @@ PYBIND11_MODULE(_dts, m) {
             return vec_to_np_f32(dts::resample_zscores(to_f32_vec(z), nstages));
         },
         py::arg("zscores"), py::arg("nstages"));
+
+    py::class_<dts::DoubleProfileSpec>(m, "DoubleProfileSpec")
+        .def(py::init([](float sep, float amp_ratio, float ducy1, float ducy2) {
+                 dts::DoubleProfileSpec spec{.sep       = sep,
+                                             .amp_ratio = amp_ratio,
+                                             .ducy1     = ducy1,
+                                             .ducy2     = ducy2};
+                 spec.validate();
+                 return spec;
+             }),
+             py::arg("sep") = dts::DoubleProfileSpec{}.sep,
+             py::arg("amp_ratio") = dts::DoubleProfileSpec{}.amp_ratio,
+             py::arg("ducy1") = dts::DoubleProfileSpec{}.ducy1,
+             py::arg("ducy2") = dts::DoubleProfileSpec{}.ducy2)
+        .def_readwrite("sep", &dts::DoubleProfileSpec::sep)
+        .def_readwrite("amp_ratio", &dts::DoubleProfileSpec::amp_ratio)
+        .def_readwrite("ducy1", &dts::DoubleProfileSpec::ducy1)
+        .def_readwrite("ducy2", &dts::DoubleProfileSpec::ducy2);
 
     py::class_<dts::ThresholdProblem>(m, "ThresholdProblem")
         .def(py::init<>())
@@ -252,6 +279,7 @@ PYBIND11_MODULE(_dts, m) {
                py::array_t<float, py::array::c_style | py::array::forcecast> a) {
                 p.custom_profile = to_f32_vec(a);
             })
+        .def_readwrite("double_profile", &dts::ThresholdProblem::double_profile)
         .def_property(
             "score_mode",
             [](const dts::ThresholdProblem& p) {
@@ -367,6 +395,8 @@ PYBIND11_MODULE(_dts, m) {
         .def("exec", [](const dts::BankEngine& e) {
             return dts::exec_to_string(e.exec());
         })
+        .def_property_readonly(
+            "problem", [](const dts::BankEngine& e) { return e.problem(); })
         .def("nstages", &dts::BankEngine::nstages)
         .def("nbins", &dts::BankEngine::nbins)
         .def("bias_snr", &dts::BankEngine::bias_snr)
@@ -403,6 +433,57 @@ PYBIND11_MODULE(_dts, m) {
                 return out;
             },
             py::arg("ntrials"), py::arg("seed"))
+        .def(
+            "simulate_h1_scores_for_profile",
+            [](const dts::BankEngine& e,
+               py::array_t<float, py::array::c_style | py::array::forcecast>
+                   profile,
+               float target_snr, dts::SizeType ntrials, uint64_t seed) {
+                const auto prof = to_f32_vec(profile);
+                std::vector<float> scores;
+                {
+                    py::gil_scoped_release rel;
+                    scores = e.simulate_h1_scores_for_profile(prof, target_snr,
+                                                              ntrials, seed);
+                }
+                py::array_t<float> out(
+                    {static_cast<py::ssize_t>(e.nstages()),
+                     static_cast<py::ssize_t>(ntrials)});
+                std::copy(scores.begin(), scores.end(), out.mutable_data());
+                return out;
+            },
+            py::arg("profile"), py::arg("target_snr"), py::arg("ntrials"),
+            py::arg("seed"))
+        .def(
+            "simulate_h0_genealogy",
+            [](const dts::BankEngine& e,
+               py::array_t<float, py::array::c_style | py::array::forcecast>
+                   thresholds,
+               dts::SizeType ntrials, uint64_t seed) {
+                const auto thr = to_f32_vec(thresholds);
+                dts::NoiseGenealogy g;
+                {
+                    py::gil_scoped_release rel;
+                    g = e.simulate_h0_genealogy(thr, ntrials, seed);
+                }
+                const auto m = static_cast<py::ssize_t>(e.nstages());
+                const auto n = static_cast<py::ssize_t>(ntrials);
+                py::array_t<float> scores({m, n});
+                std::copy(g.scores.begin(), g.scores.end(),
+                          scores.mutable_data());
+                // parent[s] holds the stage-s trials that stage s + 1 extends.
+                py::array_t<uint32_t> parent({m - 1, n});
+                std::copy_n(g.parent.begin(), (m - 1) * n,
+                            parent.mutable_data());
+                py::dict d;
+                d["scores"]    = scores;
+                d["parent"]    = parent;
+                d["pass_rate"] = vec_to_np_f64(g.pass_rate);
+                return d;
+            },
+            py::arg("thresholds"), py::arg("ntrials"), py::arg("seed"),
+            "Noise scores of every stage under a schedule and, per stage, the "
+            "surviving trial that each trial of the next stage extends.")
         .def(
             "evaluate",
             [](const dts::BankEngine& e,

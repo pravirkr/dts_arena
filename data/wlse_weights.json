@@ -1,5 +1,5 @@
 {
-  "provenance": "Frozen from loki tmp_files/dts_improve/tables/weights.csv (EP_joint_pruning.md)",
+  "provenance": "Frozen WLSE width weights from loki",
   "regimes": {
     "64_10.0": {
       "nbins": 64,

@@ -3,6 +3,8 @@
 
 #include <cmath>
 #include <cstdint>
+#include <algorithm>
+#include <span>
 #include <vector>
 
 #include "dts/fast_math.hpp"
@@ -103,4 +105,21 @@ TEST_CASE("Mirrored log-odds widths and erf profile properties", "[widths]") {
     const float s0 = dts::compute_profile_s0(prof, w64);
     REQUIRE(s0 > 0.8F);
     REQUIRE(s0 <= 1.01F);
+}
+
+TEST_CASE("Batched normal draws equal draws in short pieces", "[rng]") {
+    constexpr dts::SizeType kDraws = 100003;
+    std::vector<float> whole(kDraws);
+    std::vector<float> pieces(kDraws);
+    auto a = dts::rng::make_keyed_pcg32(5ULL, 1U, 2U, 3U, 4U, 6U);
+    auto b = a;
+    dts::rng::NormalSampler::generate(a, whole, 0.5F, 2.0F);
+    // Three at a time never fills a vector lane.
+    for (dts::SizeType i = 0; i < kDraws; i += 3) {
+        const auto n = std::min<dts::SizeType>(3, kDraws - i);
+        dts::rng::NormalSampler::generate(
+            b, std::span(pieces).subspan(i, n), 0.5F, 2.0F);
+    }
+    REQUIRE(whole == pieces);
+    REQUIRE(a() == b());
 }

@@ -3,18 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <limits>
-#include <numbers>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
 
-#if DTS_HAS_OPENMP
-#include <omp.h>
-#endif
-
+#include "core/cpu_trials.hpp"
 #include "dts/fast_math.hpp"
 #include "dts/keyed_rng.hpp"
 
@@ -22,113 +17,30 @@ namespace dts {
 
 namespace {
 
-/// Symmetric circulant square-root filter for red-noise coloring:
-/// PSD(k) = 1 + q * min(k, N-k)^(-alpha) for k = 1..N-1, PSD(0) = 1.
-struct RedNoiseColorer {
-    SizeType nbins{0};
-    std::vector<float> kernel; ///< circulant impulse response h[0..nbins-1]
-
-    RedNoiseColorer() = default;
-    RedNoiseColorer(SizeType n, float alpha, float q) : nbins(n) {
-        if (!(q > 0.0F) || n < 4) {
-            return;
-        }
-        kernel.assign(n, 0.0F);
-        const auto nd = static_cast<double>(n);
-        for (SizeType d = 0; d < n; ++d) {
-            double acc = 1.0; // k = 0 DC term (PSD = 1)
-            for (SizeType k = 1; k < n; ++k) {
-                const SizeType fk = std::min(k, n - k);
-                const double psd =
-                    1.0 + (static_cast<double>(q) *
-                           std::pow(static_cast<double>(fk),
-                                    -static_cast<double>(alpha)));
-                const double ang = 2.0 * std::numbers::pi *
-                                   static_cast<double>(k * d) / nd;
-                acc += std::sqrt(psd) * std::cos(ang);
-            }
-            kernel[d] = static_cast<float>(acc / nd);
-        }
-    }
-
-    [[nodiscard]] bool active() const noexcept { return !kernel.empty(); }
-
-    void apply(const float* __restrict__ white,
-               float* __restrict__ colored) const noexcept {
-        const SizeType n = nbins;
-        for (SizeType j = 0; j < n; ++j) {
-            float acc = 0.0F;
-            for (SizeType m = 0; m < n; ++m) {
-                const SizeType idx = (j >= m) ? (j - m) : (j + n - m);
-                acc += kernel[idx] * white[m];
-            }
-            colored[j] = acc;
-        }
-    }
-};
-
 class CpuBankEngine final : public BankEngine {
 public:
     CpuBankEngine(const ThresholdProblem& prob, const BankConfig& cfg)
-        : m_prob(prob),
+        : m_prob((prob.validate(1), prob)),
           m_nthreads(std::max(1, cfg.nthreads)),
-          m_nstages(prob.nstages()) {
-        m_prob.validate(1);
-        if (is_pulsar_mode(m_prob.score_mode)) {
-            m_nbins = m_prob.nbins;
-            m_profile.assign(m_nbins, 0.0F);
-            if (!m_prob.custom_profile.empty()) {
-                std::copy_n(m_prob.custom_profile.data(), m_nbins,
-                            m_profile.data());
-            } else {
-                fill_erf_profile(m_profile, m_nbins, m_prob.ref_ducy);
-            }
-            m_widths = generate_box_widths(m_nbins, m_prob.ducy_max, m_prob.wtsp);
-            m_profile_s0 = compute_profile_s0(m_profile, m_widths);
-            m_bias_snr   = m_prob.snr_final /
-                         (m_profile_s0 *
-                          static_cast<float>(std::sqrt(m_nstages + 1)));
-            m_glrt_scorer = BoxcarGlrtScorer(m_nbins, m_widths);
-            if (is_wlse_mode(m_prob.score_mode)) {
-                m_wlse_priors = compute_wlse_priors(
-                    m_nbins, m_widths, m_prob.score_mode, m_prob.wlse_priors);
-                m_wlse_scorer = BoxcarWlseScorer(m_nbins, m_widths, m_wlse_priors);
-            }
-            if (m_prob.red_noise_q > 0.0F) {
-                m_red = RedNoiseColorer(m_nbins, m_prob.red_noise_alpha,
-                                        m_prob.red_noise_q);
-            }
-        } else if (m_prob.score_mode == ScoreMode::kGaussian1D) {
-            m_nbins      = 1;
-            m_profile    = {1.0F};
-            m_profile_s0 = 1.0F;
-            m_bias_snr   = m_prob.snr_final /
-                         static_cast<float>(std::sqrt(m_nstages + 1));
-        } else {
-            // kCw2F: additive noncentral chi^2_4 segments.
-            // Store running sum of 2F in 1 float per trial.
-            // Per-segment noncentrality lambda_seg = snr_final * sqrt(8 / (M+1))
-            // so standardized final score has mean snr_final and H0 variance 1.
-            m_nbins      = 1;
-            m_profile    = {1.0F};
-            m_profile_s0 = 1.0F;
-            const double lambda_seg =
-                static_cast<double>(m_prob.snr_final) *
-                std::sqrt(8.0 / static_cast<double>(m_nstages + 1));
-            m_bias_snr = static_cast<float>(std::sqrt(lambda_seg));
-        }
-    }
+          m_nstages(prob.nstages()),
+          m_trials(prob),
+          m_nbins(m_trials.nbins()),
+          m_signal(m_trials.signal()) {}
 
     Exec exec() const noexcept override { return Exec::kCpu; }
     const ThresholdProblem& problem() const noexcept override { return m_prob; }
     SizeType nstages() const noexcept override { return m_nstages; }
     SizeType nbins() const noexcept override { return m_nbins; }
-    float bias_snr() const noexcept override { return m_bias_snr; }
-    float profile_s0() const noexcept override { return m_profile_s0; }
-    std::span<const float> profile() const noexcept override { return m_profile; }
-    std::span<const SizeType> widths() const noexcept override { return m_widths; }
+    float bias_snr() const noexcept override { return m_signal.bias_snr; }
+    float profile_s0() const noexcept override { return m_signal.s0; }
+    std::span<const float> profile() const noexcept override {
+        return m_signal.profile;
+    }
+    std::span<const SizeType> widths() const noexcept override {
+        return m_signal.widths;
+    }
     std::span<const float> wlse_priors() const noexcept override {
-        return m_wlse_priors;
+        return m_signal.wlse_priors;
     }
 
     void reset_telemetry() const noexcept override {
@@ -143,7 +55,8 @@ public:
 
     std::vector<float> simulate_h1_scores(SizeType ntrials,
                                           uint64_t seed) const override {
-        return simulate_h1_impl(m_profile, m_bias_snr, ntrials, seed);
+        return simulate_h1_impl(m_signal.profile, m_signal.bias_snr, ntrials,
+                                seed);
     }
 
     std::vector<float>
@@ -159,9 +72,8 @@ public:
             throw std::invalid_argument(
                 "simulate_h1_scores_for_profile: profile length != nbins");
         }
-        const float s0   = compute_profile_s0(custom_profile, m_widths);
-        const float bias = target_snr /
-                           (s0 * static_cast<float>(std::sqrt(m_nstages + 1)));
+        const float bias = custom_profile_bias(custom_profile, m_signal.widths,
+                                               target_snr, m_nstages);
         return simulate_h1_impl(custom_profile, bias, ntrials, seed);
     }
 
@@ -172,8 +84,8 @@ public:
         check_schedule(thresholds, m_nstages, ntrials,
                        "CpuBankEngine::h1_margins_above");
         std::vector<float> margins(ntrials, 0.0F);
-        (void)run_h1_trials(m_profile, m_bias_snr, ntrials, seed, nullptr,
-                            thresholds, min_margin, &margins);
+        (void)run_h1_trials(m_signal.profile, m_signal.bias_snr, ntrials, seed,
+                            nullptr, thresholds, min_margin, &margins);
         return margins;
     }
 
@@ -182,15 +94,16 @@ public:
                                 uint64_t seed) const override {
         check_schedule(thresholds, m_nstages, ntrials,
                        "CpuBankEngine::count_h1_survivors");
-        return run_h1_trials(m_profile, m_bias_snr, ntrials, seed, nullptr,
-                             thresholds, 0.0F, nullptr);
+        return run_h1_trials(m_signal.profile, m_signal.bias_snr, ntrials, seed,
+                             nullptr, thresholds, 0.0F, nullptr);
     }
 
-    SizeType count_h1_survivors_for_profile(std::span<const float> thresholds,
-                                            std::span<const float> custom_profile,
-                                            float target_snr,
-                                            SizeType ntrials,
-                                            uint64_t seed) const override {
+    SizeType
+    count_h1_survivors_for_profile(std::span<const float> thresholds,
+                                   std::span<const float> custom_profile,
+                                   float target_snr,
+                                   SizeType ntrials,
+                                   uint64_t seed) const override {
         if (!is_pulsar_mode(m_prob.score_mode)) {
             throw std::invalid_argument(
                 "count_h1_survivors_for_profile requires a pulsar mode");
@@ -201,18 +114,16 @@ public:
         }
         check_schedule(thresholds, m_nstages, ntrials,
                        "CpuBankEngine::count_h1_survivors_for_profile");
-        const float s0   = compute_profile_s0(custom_profile, m_widths);
-        const float bias = target_snr /
-                           (s0 * static_cast<float>(std::sqrt(m_nstages + 1)));
+        const float bias = custom_profile_bias(custom_profile, m_signal.widths,
+                                               target_snr, m_nstages);
         return run_h1_trials(custom_profile, bias, ntrials, seed, nullptr,
                              thresholds, 0.0F, nullptr);
     }
 
-    std::vector<StageState>
-    evaluate_schedule(std::span<const float> thresholds,
-                      SizeType ntrials,
-                      uint64_t seed,
-                      bool h0_only) const override {
+    std::vector<StageState> evaluate_schedule(std::span<const float> thresholds,
+                                              SizeType ntrials,
+                                              uint64_t seed,
+                                              bool h0_only) const override {
         return evaluate_impl(thresholds, ntrials, seed, h0_only, nullptr);
     }
 
@@ -246,7 +157,6 @@ public:
 
         std::vector<float> folds(ntrials * nb, 0.0F);
         std::vector<float> generated(ntrials * nb, 0.0F);
-        std::vector<float> noise(ntrials * nb, 0.0F);
         std::vector<float> scores(ntrials, 0.0F);
         std::vector<uint8_t> alive(ntrials, 3U);
         std::vector<uint32_t> root(ntrials);
@@ -257,7 +167,7 @@ public:
         std::vector<uint32_t> next_root(ntrials, 0U);
         std::vector<uint32_t> surv_idx(ntrials, 0U);
 
-        record_ram((4 * ntrials * nb * sizeof(float)) +
+        record_ram((3 * ntrials * nb * sizeof(float)) +
                    (ntrials * (sizeof(float) + 2 + 3 * sizeof(uint32_t))));
 
         const auto n_items = static_cast<std::int64_t>(ntrials);
@@ -265,40 +175,37 @@ public:
 #pragma omp parallel num_threads(nthreads)
 #endif
         {
-            std::vector<float> color_tmp(m_red.active() ? nb : 0);
+            std::vector<float> noise(m_trials.noise_size());
 #if DTS_HAS_OPENMP
 #pragma omp for schedule(static)
 #endif
             for (std::int64_t item = 0; item < n_items; ++item) {
-                init_fold(seed, 0U, static_cast<uint32_t>(item), m_profile, 0.0F,
-                          folds.data() + (static_cast<SizeType>(item) * nb),
-                          color_tmp);
+                init_fold(seed, 0U, static_cast<uint32_t>(item),
+                          m_signal.profile, 0.0F, noise,
+                          folds.data() + (static_cast<SizeType>(item) * nb));
             }
         }
 
-        float var_in = 1.0F;
         for (SizeType istage = 0; istage < m_nstages; ++istage) {
             const auto stage = static_cast<uint32_t>(istage);
 #if DTS_HAS_OPENMP
 #pragma omp parallel num_threads(nthreads)
 #endif
             {
-                std::vector<float> color_tmp(m_red.active() ? nb : 0);
+                std::vector<float> noise(m_trials.noise_size());
 #if DTS_HAS_OPENMP
 #pragma omp for schedule(static)
 #endif
                 for (std::int64_t item = 0; item < n_items; ++item) {
                     const auto u = static_cast<uint32_t>(item);
                     advance_fold(
-                        seed, stage, 0U, u, m_profile, 0.0F,
+                        seed, stage, 0U, u, m_signal.profile, 0.0F,
                         folds.data() + (static_cast<SizeType>(item) * nb),
-                        noise.data() + (static_cast<SizeType>(item) * nb),
-                        generated.data() + (static_cast<SizeType>(item) * nb),
-                        color_tmp);
+                        noise,
+                        generated.data() + (static_cast<SizeType>(item) * nb));
                 }
             }
-            score_stage_batch(generated, scores, ntrials, istage, var_in,
-                              nthreads);
+            m_trials.score_stage(generated, scores, ntrials, istage, nthreads);
 
             const float th0 = base[istage];
             const float th1 = trial[istage];
@@ -320,30 +227,24 @@ public:
 
             for (uint32_t j = 0; j < k_u; ++j) {
                 const uint32_t src = surv_idx[j];
-                std::copy_n(generated.data() + (static_cast<SizeType>(src) * nb),
-                            nb,
-                            next_folds.data() + (static_cast<SizeType>(j) * nb));
+                std::copy_n(
+                    generated.data() + (static_cast<SizeType>(src) * nb), nb,
+                    next_folds.data() + (static_cast<SizeType>(j) * nb));
                 next_alive[j] = alive[src];
                 next_root[j]  = root[src];
             }
             for (uint32_t j = k_u; j < n_u; ++j) {
-                auto boot =
-                    rng::make_keyed_pcg32(seed, 3U, stage + 1U, 0U, 0U, j);
-                const float draw    = rng::unit_interval(boot);
-                const uint32_t slot = std::min(
-                    static_cast<uint32_t>(draw * static_cast<float>(k_u)),
-                    k_u - 1U);
-                const uint32_t src = surv_idx[slot];
-                std::copy_n(generated.data() + (static_cast<SizeType>(src) * nb),
-                            nb,
-                            next_folds.data() + (static_cast<SizeType>(j) * nb));
+                const uint32_t src =
+                    surv_idx[resampled_slot(seed, stage + 1U, 0U, j, k_u)];
+                std::copy_n(
+                    generated.data() + (static_cast<SizeType>(src) * nb), nb,
+                    next_folds.data() + (static_cast<SizeType>(j) * nb));
                 next_alive[j] = alive[src];
                 next_root[j]  = root[src];
             }
             folds.swap(next_folds);
             alive.swap(next_alive);
             root.swap(next_root);
-            var_in += 1.0F;
         }
         return acc.finish();
     }
@@ -351,21 +252,8 @@ public:
 private:
     void record_ram(uint64_t bytes) const noexcept {
         uint64_t cur = m_peak_ram.load(std::memory_order_relaxed);
-        while (bytes > cur &&
-               !m_peak_ram.compare_exchange_weak(cur, bytes,
-                                                 std::memory_order_relaxed)) {
-        }
-    }
-
-    void draw_segment_noise(rng::PCG32& gen,
-                            float* dst,
-                            std::vector<float>& color_tmp) const noexcept {
-        if (m_red.active()) {
-            rng::NormalSampler::generate(gen, color_tmp, 0.0F, 1.0F);
-            m_red.apply(color_tmp.data(), dst);
-        } else {
-            rng::NormalSampler::generate(gen, std::span<float>(dst, m_nbins),
-                                         0.0F, 1.0F);
+        while (bytes > cur && !m_peak_ram.compare_exchange_weak(
+                                  cur, bytes, std::memory_order_relaxed)) {
         }
     }
 
@@ -374,25 +262,10 @@ private:
                    uint32_t trial,
                    std::span<const float> prof,
                    float bias,
-                   float* dst,
-                   std::vector<float>& color_tmp) const noexcept {
+                   std::span<float> noise,
+                   float* dst) const noexcept {
         auto gen = rng::make_keyed_pcg32(eval_seed, 0U, 0U, 0U, branch, trial);
-        if (m_prob.score_mode == ScoreMode::kCw2F) {
-            std::array<float, 4> z{};
-            rng::NormalSampler::generate(gen, z, 0.0F, 1.0F);
-            if (branch == 1U) {
-                z[0] += bias;
-            }
-            dst[0] = (z[0] * z[0]) + (z[1] * z[1]) + (z[2] * z[2]) +
-                     (z[3] * z[3]);
-            return;
-        }
-        draw_segment_noise(gen, dst, color_tmp);
-        if (branch == 1U) {
-            for (SizeType j = 0; j < m_nbins; ++j) {
-                dst[j] += prof[j] * bias;
-            }
-        }
+        m_trials.add_segment(gen, nullptr, prof, bias, noise, dst);
     }
 
     void advance_fold(uint64_t eval_seed,
@@ -402,56 +275,24 @@ private:
                       std::span<const float> prof,
                       float bias,
                       const float* in,
-                      float* noise_buf,
-                      float* out,
-                      std::vector<float>& color_tmp) const noexcept {
+                      std::span<float> noise,
+                      float* out) const noexcept {
         auto gen =
             rng::make_keyed_pcg32(eval_seed, 2U, stage, 0U, branch, trial);
-        if (m_prob.score_mode == ScoreMode::kCw2F) {
-            std::array<float, 4> z{};
-            rng::NormalSampler::generate(gen, z, 0.0F, 1.0F);
-            if (branch == 1U) {
-                z[0] += bias;
-            }
-            out[0] = in[0] + (z[0] * z[0]) + (z[1] * z[1]) + (z[2] * z[2]) +
-                     (z[3] * z[3]);
-            return;
-        }
-        draw_segment_noise(gen, noise_buf, color_tmp);
-        const float scale = (branch == 1U) ? bias : 0.0F;
-        for (SizeType j = 0; j < m_nbins; ++j) {
-            out[j] = in[j] + noise_buf[j] + (scale * prof[j]);
-        }
+        m_trials.add_segment(gen, in, prof, bias, noise, out);
     }
 
-    void score_stage_batch(std::span<const float> generated,
-                           std::span<float> scores,
-                           SizeType nprofiles,
-                           SizeType istage,
-                           float var_in,
-                           int nthreads) const {
-        const float nseg_f = var_in + 1.0F; // = istage + 2
-        if (m_prob.score_mode == ScoreMode::kBoxcarGlrt) {
-            m_glrt_scorer.score_batch(generated, scores, nprofiles,
-                                      std::sqrt(nseg_f), nthreads);
-        } else if (is_wlse_mode(m_prob.score_mode)) {
-            const float tau = wlse_stage_tau(m_prob.snr_final, istage, m_nstages,
-                                             m_prob.wlse_tau_scale);
-            m_wlse_scorer.score_batch(generated, scores, nprofiles,
-                                      std::sqrt(nseg_f), tau, nthreads);
-        } else if (m_prob.score_mode == ScoreMode::kGaussian1D) {
-            const float inv_sd = 1.0F / std::sqrt(nseg_f);
-            for (SizeType i = 0; i < nprofiles; ++i) {
-                scores[i] = generated[i] * inv_sd;
-            }
-        } else {
-            // Standardized 2F: (sum_2F - 4*nseg) / sqrt(8*nseg)
-            const float mean   = 4.0F * nseg_f;
-            const float inv_sd = 1.0F / std::sqrt(8.0F * nseg_f);
-            for (SizeType i = 0; i < nprofiles; ++i) {
-                scores[i] = (generated[i] - mean) * inv_sd;
-            }
-        }
+    /// The survivor, of @p nsurv, that slot @p trial continues when it has
+    /// none of its own: a draw from the stream of its stage and branch.
+    static uint32_t resampled_slot(uint64_t seed,
+                                   uint32_t stage,
+                                   uint32_t branch,
+                                   uint32_t trial,
+                                   uint32_t nsurv) noexcept {
+        auto gen = rng::make_keyed_pcg32(seed, 3U, stage, 0U, branch, trial);
+        const float u = rng::unit_interval(gen);
+        return std::min(static_cast<uint32_t>(u * static_cast<float>(nsurv)),
+                        nsurv - 1U);
     }
 
     std::vector<float> simulate_h1_impl(std::span<const float> prof,
@@ -490,16 +331,8 @@ private:
         {
             std::vector<float> folds(kTile * nb);
             std::vector<float> generated(kTile * nb);
-            std::vector<float> noise(kTile * nb);
             std::vector<float> scores(kTile);
-            std::vector<float> color_tmp(m_red.active() ? nb : 0);
-            const SizeType scratch_len =
-                is_wlse_mode(m_prob.score_mode)
-                    ? (nb + m_wlse_scorer.max_k + 1)
-                    : (m_prob.score_mode == ScoreMode::kBoxcarGlrt
-                           ? (nb + m_glrt_scorer.max_k)
-                           : 0);
-            std::vector<float> scratch(scratch_len);
+            std::vector<float> noise(m_trials.noise_size());
             std::array<uint32_t, kTile> active_trial{};
             std::array<float, kTile> run_margin{};
 
@@ -513,52 +346,22 @@ private:
                     const auto trial_u = static_cast<uint32_t>(base + k);
                     active_trial[k]    = trial_u;
                     run_margin[k]      = std::numeric_limits<float>::max();
-                    init_fold(eval_seed, 1U, trial_u, prof, bias,
-                              folds.data() + (k * nb), color_tmp);
+                    init_fold(eval_seed, 1U, trial_u, prof, bias, noise,
+                              folds.data() + (k * nb));
                 }
 
-                float var_in = 1.0F;
                 for (SizeType istage = 0; istage < nstages && n_act > 0;
                      ++istage) {
                     const auto stage = static_cast<uint32_t>(istage);
                     for (SizeType k = 0; k < n_act; ++k) {
                         advance_fold(eval_seed, stage, 1U, active_trial[k],
-                                     prof, bias, folds.data() + (k * nb),
-                                     noise.data() + (k * nb),
-                                     generated.data() + (k * nb), color_tmp);
+                                     prof, bias, folds.data() + (k * nb), noise,
+                                     generated.data() + (k * nb));
                     }
-                    const float nseg_f = var_in + 1.0F;
-                    if (m_prob.score_mode == ScoreMode::kBoxcarGlrt) {
-                        const float sd = std::sqrt(nseg_f);
-                        for (SizeType k = 0; k < n_act; ++k) {
-                            scores[k] = m_glrt_scorer.score_one(
-                                std::span<const float>(
-                                    generated.data() + (k * nb), nb),
-                                sd, scratch);
-                        }
-                    } else if (is_wlse_mode(m_prob.score_mode)) {
-                        const float sd  = std::sqrt(nseg_f);
-                        const float tau = wlse_stage_tau(
-                            m_prob.snr_final, istage, m_nstages,
-                            m_prob.wlse_tau_scale);
-                        for (SizeType k = 0; k < n_act; ++k) {
-                            scores[k] = m_wlse_scorer.score_one(
-                                std::span<const float>(
-                                    generated.data() + (k * nb), nb),
-                                sd, tau, scratch);
-                        }
-                    } else if (m_prob.score_mode == ScoreMode::kGaussian1D) {
-                        const float inv_sd = 1.0F / std::sqrt(nseg_f);
-                        for (SizeType k = 0; k < n_act; ++k) {
-                            scores[k] = generated[k] * inv_sd;
-                        }
-                    } else {
-                        const float mean   = 4.0F * nseg_f;
-                        const float inv_sd = 1.0F / std::sqrt(8.0F * nseg_f);
-                        for (SizeType k = 0; k < n_act; ++k) {
-                            scores[k] = (generated[k] - mean) * inv_sd;
-                        }
-                    }
+                    m_trials.score_stage(
+                        std::span<const float>(generated).first(n_act * nb),
+                        std::span<float>(scores).first(n_act), n_act, istage,
+                        /*nthreads=*/1);
 
                     if (h1_scores != nullptr) {
                         for (SizeType k = 0; k < n_act; ++k) {
@@ -588,7 +391,6 @@ private:
                         }
                         n_act = next_act;
                     }
-                    var_in += 1.0F;
                 }
 
                 if (prune) {
@@ -608,12 +410,11 @@ private:
         return survivors;
     }
 
-    std::vector<StageState>
-    evaluate_impl(std::span<const float> thresholds,
-                  SizeType ntrials,
-                  uint64_t eval_seed,
-                  bool h0_only,
-                  NoiseGenealogy* genealogy) const {
+    std::vector<StageState> evaluate_impl(std::span<const float> thresholds,
+                                          SizeType ntrials,
+                                          uint64_t eval_seed,
+                                          bool h0_only,
+                                          NoiseGenealogy* genealogy) const {
         check_schedule(thresholds, m_nstages, ntrials,
                        "CpuBankEngine::evaluate");
         const auto ntrials_u     = static_cast<uint32_t>(ntrials);
@@ -623,12 +424,11 @@ private:
 
         std::vector<float> folds(branch_hi * ntrials * nb, 0.0F);
         std::vector<float> generated(branch_hi * ntrials * nb, 0.0F);
-        std::vector<float> noise(branch_hi * ntrials * nb, 0.0F);
         std::vector<float> scores(branch_hi * ntrials, 0.0F);
         std::array<uint32_t, 2> n_in = {ntrials_u, ntrials_u};
         std::vector<uint32_t> order(genealogy != nullptr ? ntrials : 0);
 
-        record_ram((3 * branch_hi * ntrials * nb + branch_hi * ntrials) *
+        record_ram((2 * branch_hi * ntrials * nb + branch_hi * ntrials) *
                    sizeof(float));
 
         const auto init_items = static_cast<std::int64_t>(branch_hi * ntrials);
@@ -636,25 +436,23 @@ private:
 #pragma omp parallel num_threads(nthreads)
 #endif
         {
-            std::vector<float> color_tmp(m_red.active() ? nb : 0);
+            std::vector<float> noise(m_trials.noise_size());
 #if DTS_HAS_OPENMP
 #pragma omp for schedule(static)
 #endif
             for (std::int64_t item = 0; item < init_items; ++item) {
-                const auto branch =
-                    static_cast<uint32_t>(static_cast<SizeType>(item) / ntrials);
-                const auto trial =
-                    static_cast<uint32_t>(static_cast<SizeType>(item) % ntrials);
-                init_fold(eval_seed, branch, trial, m_profile,
-                          (branch == 1U) ? m_bias_snr : 0.0F,
-                          folds.data() + (static_cast<SizeType>(item) * nb),
-                          color_tmp);
+                const auto branch = static_cast<uint32_t>(
+                    static_cast<SizeType>(item) / ntrials);
+                const auto trial = static_cast<uint32_t>(
+                    static_cast<SizeType>(item) % ntrials);
+                init_fold(eval_seed, branch, trial, m_signal.profile,
+                          (branch == 1U) ? m_signal.bias_snr : 0.0F, noise,
+                          folds.data() + (static_cast<SizeType>(item) * nb));
             }
         }
 
         std::vector<StageState> states(m_nstages);
         StageState prev       = StageState::initial();
-        float var_in          = 1.0F;
         const float ntrials_f = static_cast<float>(ntrials);
 
         for (SizeType istage = 0; istage < m_nstages; ++istage) {
@@ -666,7 +464,7 @@ private:
 #pragma omp parallel num_threads(nthreads)
 #endif
             {
-                std::vector<float> color_tmp(m_red.active() ? nb : 0);
+                std::vector<float> noise(m_trials.noise_size());
 #if DTS_HAS_OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -681,21 +479,21 @@ private:
                     }
                     uint32_t src = trial;
                     if (trial >= nsurv) {
-                        auto boot = rng::make_keyed_pcg32(
-                            eval_seed, 3U, stage, 0U, branch, trial);
-                        const float u = rng::unit_interval(boot);
-                        src = std::min(
-                            static_cast<uint32_t>(u * static_cast<float>(nsurv)),
-                            nsurv - 1U);
+                        src = resampled_slot(eval_seed, stage, branch, trial,
+                                             nsurv);
+                    }
+                    if (genealogy != nullptr && istage > 0) {
+                        genealogy->parent[((istage - 1) * ntrials) + trial] =
+                            order[src];
                     }
                     const SizeType src_row =
                         (static_cast<SizeType>(branch) * ntrials) + src;
                     const SizeType out_row = static_cast<SizeType>(item);
-                    advance_fold(eval_seed, stage, branch, trial, m_profile,
-                                 (branch == 1U) ? m_bias_snr : 0.0F,
-                                 folds.data() + (src_row * nb),
-                                 noise.data() + (out_row * nb),
-                                 generated.data() + (out_row * nb), color_tmp);
+                    advance_fold(eval_seed, stage, branch, trial,
+                                 m_signal.profile,
+                                 (branch == 1U) ? m_signal.bias_snr : 0.0F,
+                                 folds.data() + (src_row * nb), noise,
+                                 generated.data() + (out_row * nb));
                 }
             }
 
@@ -706,11 +504,11 @@ private:
                     std::fill_n(scores.data() + off, ntrials,
                                 -std::numeric_limits<float>::max());
                 } else {
-                    score_stage_batch(
+                    m_trials.score_stage(
                         std::span<const float>(generated.data() + (off * nb),
                                                ntrials * nb),
                         std::span<float>(scores.data() + off, ntrials), ntrials,
-                        istage, var_in, nthreads);
+                        istage, nthreads);
                 }
             }
 
@@ -726,14 +524,27 @@ private:
                 uint32_t cnt       = 0;
                 for (uint32_t t = 0; t < ntrials_u; ++t) {
                     if (scores[off + t] > thr) {
-                        std::copy_n(
-                            generated.data() + ((off + t) * nb), nb,
-                            folds.data() + ((off + cnt) * nb));
+                        std::copy_n(generated.data() + ((off + t) * nb), nb,
+                                    folds.data() + ((off + cnt) * nb));
                         if (genealogy != nullptr && branch == 0U) {
                             order[cnt] = t;
                         }
                         ++cnt;
                     }
+                }
+                // No noise survivor: keep the best trial, counted as one, so
+                // that the later stages still have a population.
+                if (branch == 0U && cnt == 0U) {
+                    const auto best = static_cast<uint32_t>(
+                        std::max_element(scores.data(),
+                                         scores.data() + ntrials) -
+                        scores.data());
+                    std::copy_n(generated.data() + (best * nb), nb,
+                                folds.data());
+                    if (genealogy != nullptr) {
+                        order[0] = best;
+                    }
+                    cnt = 1U;
                 }
                 nout[branch] = cnt;
             }
@@ -741,48 +552,18 @@ private:
             if (genealogy != nullptr) {
                 genealogy->pass_rate[istage] =
                     static_cast<double>(nout[0]) / static_cast<double>(ntrials);
-                if (istage + 1 < m_nstages) {
-                    uint32_t* par =
-                        genealogy->parent.data() + (istage * ntrials);
-                    if (nout[0] == 0U) {
-                        // Empty-H0 floor: keep argmax so tree stays populated.
-                        const auto best = static_cast<uint32_t>(
-                            std::max_element(scores.data(),
-                                             scores.data() + ntrials) -
-                            scores.data());
-                        std::copy_n(generated.data() + (best * nb), nb,
-                                    folds.data());
-                        nout[0] = 1U;
-                        std::fill_n(par, ntrials, best);
-                    } else {
-                        for (uint32_t t = 0; t < nout[0]; ++t) {
-                            par[t] = order[t];
-                        }
-                        for (uint32_t t = nout[0]; t < ntrials_u; ++t) {
-                            auto boot = rng::make_keyed_pcg32(
-                                eval_seed, 3U, stage + 1U, 0U, 0U, t);
-                            const float u       = rng::unit_interval(boot);
-                            const uint32_t slot = std::min(
-                                static_cast<uint32_t>(
-                                    u * static_cast<float>(nout[0])),
-                                nout[0] - 1U);
-                            par[t] = order[slot];
-                        }
-                    }
-                }
             }
 
             const float p_h0 = static_cast<float>(nout[0]) / ntrials_f;
             const float p_h1 =
                 h0_only ? 1.0F : (static_cast<float>(nout[1]) / ntrials_f);
-            StageState cur = prev.gen_next(
-                thr, p_h0, p_h1, m_prob.branching_pattern[istage]);
+            StageState cur = prev.gen_next(thr, p_h0, p_h1,
+                                           m_prob.branching_pattern[istage]);
             states[istage] = cur;
             prev           = cur;
 
             n_in[0] = nout[0];
             n_in[1] = nout[1];
-            var_in += 1.0F;
             if (!h0_only && nout[1] == 0U) {
                 break;
             }
@@ -793,15 +574,9 @@ private:
     ThresholdProblem m_prob;
     int m_nthreads{1};
     SizeType m_nstages{0};
+    detail::CpuTrials m_trials;
     SizeType m_nbins{1};
-    float m_bias_snr{0.0F};
-    float m_profile_s0{1.0F};
-    std::vector<float> m_profile;
-    std::vector<SizeType> m_widths;
-    std::vector<float> m_wlse_priors;
-    BoxcarGlrtScorer m_glrt_scorer;
-    BoxcarWlseScorer m_wlse_scorer;
-    RedNoiseColorer m_red;
+    const SignalModel& m_signal; ///< of m_trials
     mutable std::atomic<uint64_t> m_peak_ram{0};
 };
 
@@ -824,7 +599,7 @@ HostSignalBank::margins(std::span<const float> thresholds) const {
     }
     std::vector<float> out(m_n, std::numeric_limits<float>::max());
     for (SizeType s = 0; s < thresholds.size(); ++s) {
-        const float thr = thresholds[s];
+        const float thr  = thresholds[s];
         const float* row = m_scores.data() + (s * m_n);
         for (SizeType t = 0; t < m_n; ++t) {
             out[t] = std::min(out[t], row[t] - thr);
@@ -854,16 +629,16 @@ void check_schedule(std::span<const float> thresholds,
                     SizeType ntrials,
                     std::string_view who) {
     if (thresholds.size() != nstages) {
-        throw std::invalid_argument(
-            std::string(who) + ": thresholds length must equal nstages");
+        throw std::invalid_argument(std::string(who) +
+                                    ": thresholds length must equal nstages");
     }
     if (!utils::all_finite(thresholds)) {
-        throw std::invalid_argument(
-            std::string(who) + ": thresholds must be finite");
+        throw std::invalid_argument(std::string(who) +
+                                    ": thresholds must be finite");
     }
     if (ntrials < 1 || ntrials > (SizeType{1} << 20U)) {
-        throw std::invalid_argument(
-            std::string(who) + ": ntrials must be in [1, 2^20]");
+        throw std::invalid_argument(std::string(who) +
+                                    ": ntrials must be in [1, 2^20]");
     }
 }
 

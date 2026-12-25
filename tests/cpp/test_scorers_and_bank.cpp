@@ -89,3 +89,41 @@ TEST_CASE("Non-pulsar Gaussian1D and CW 2F bank modes produce calibrated S/N",
         REQUIRE(mean_last == Approx(8.0).margin(0.25));
     }
 }
+
+TEST_CASE("Double-boxcar score is the single one without a second peak",
+          "[scorer][double]") {
+    constexpr dts::SizeType kBins = 64;
+    const auto widths = dts::generate_box_widths(kBins, 0.3, 1.5);
+    std::vector<float> folds(2 * kBins, 0.0F);
+    folds[10] = 9.0F;                   // one peak
+    folds[kBins + 10] = 9.0F;           // two peaks
+    folds[kBins + 42] = 9.0F;
+    const auto one = dts::score_profiles_cpu(folds, 2, kBins, widths,
+                                             dts::ScoreMode::kBoxcarGlrt);
+    const auto two = dts::score_profiles_cpu(folds, 2, kBins, widths,
+                                             dts::ScoreMode::kDoubleBoxcarGlrt);
+    REQUIRE(two[0] == Catch::Approx(one[0]));
+    REQUIRE(two[1] > one[1] + 1.0F);
+    // The two 1-bin boxes explain the whole profile: S^2 = 2 a^2 (1 - 2 / N).
+    const float s2 = 2.0F * 81.0F * (1.0F - (2.0F / kBins));
+    REQUIRE(two[1] == Catch::Approx(std::sqrt(
+                          s2 - dts::lookup_double_c2(kBins, widths))));
+}
+
+TEST_CASE("CPU noise genealogy keeps the best trial of an empty stage",
+          "[bank][floor]") {
+    constexpr dts::SizeType kTrials = 256;
+    dts::ThresholdProblem prob;
+    prob.branching_pattern = {2.0F, 2.0F, 2.0F};
+    prob.nbins             = 32;
+    const auto eng         = dts::make_bank_engine(prob, {.nthreads = 1});
+    const std::vector<float> thr = {-5.0F, 100.0F, 100.0F};
+    const auto gen = eng->simulate_h0_genealogy(thr, kTrials, 3);
+    REQUIRE(gen.pass_rate[0] == 1.0);
+    // Also in the last stage, which has no later trials.
+    REQUIRE(gen.pass_rate[1] == 1.0 / kTrials);
+    REQUIRE(gen.pass_rate[2] == 1.0 / kTrials);
+    const auto states = eng->evaluate_schedule(thr, kTrials, 3, true);
+    REQUIRE(states[2].success_h0 == Catch::Approx(1.0F / kTrials));
+    REQUIRE(states[2].complexity > 0.0F);
+}

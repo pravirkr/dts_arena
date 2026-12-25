@@ -5,10 +5,6 @@
 #include <limits>
 #include <stdexcept>
 
-#if DTS_HAS_OPENMP
-#include <omp.h>
-#endif
-
 namespace dts {
 
 namespace {
@@ -19,7 +15,7 @@ struct BoxcarTemplate {
 };
 
 // Out-of-line scalar template constants so -ffast-math never shifts constants
-// between call sites (matches loki lib/cpu/boxcar_kernels.hpp:287).
+// between call sites.
 [[gnu::noinline]] BoxcarTemplate boxcar_template(SizeType nbins,
                                                  SizeType w) noexcept {
     const float h = std::sqrt(static_cast<float>(nbins - w) /
@@ -64,6 +60,51 @@ inline std::pair<float, float> diff_min_max(const float* __restrict__ x,
         hi            = std::max(hi, d);
     }
     return {lo, hi};
+}
+
+/// Prefix sums of @p x minus its mean, continued @p max_k bins past the end:
+/// pc[i + k] - pc[i] is the sum of the k bins from i, wrapped.
+inline void centred_prefix_sum(std::span<const float> x,
+                               SizeType max_k,
+                               std::span<float> pc) noexcept {
+    const SizeType nb = x.size();
+    float sum         = 0.0F;
+    for (SizeType b = 0; b < nb; ++b) {
+        sum += x[b];
+    }
+    const float mean = sum / static_cast<float>(nb);
+    pc[0]            = 0.0F;
+    for (SizeType b = 0; b < nb; ++b) {
+        pc[b + 1] = pc[b] + (x[b] - mean);
+    }
+    for (SizeType b = 0; b < max_k; ++b) {
+        pc[nb + b + 1] = pc[nb + b] + (x[b] - mean);
+    }
+}
+
+/// scores[p] = score(profile p of @p folds, a scratch of @p nscratch floats).
+template <typename Score>
+void score_profiles(std::span<const float> folds,
+                    std::span<float> scores,
+                    SizeType nprofiles,
+                    SizeType nbins,
+                    SizeType nscratch,
+                    [[maybe_unused]] int nthreads,
+                    const Score& score) {
+    const auto n = static_cast<std::int64_t>(nprofiles);
+#if DTS_HAS_OPENMP
+#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nprofiles >= 64)
+#endif
+    {
+        std::vector<float> scratch(nscratch);
+#if DTS_HAS_OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (std::int64_t p = 0; p < n; ++p) {
+            const auto pu = static_cast<SizeType>(p);
+            scores[pu]    = score(folds.subspan(pu * nbins, nbins), scratch);
+        }
+    }
 }
 
 } // namespace
@@ -118,34 +159,102 @@ void BoxcarGlrtScorer::score_batch(std::span<const float> folds,
                                    SizeType nprofiles,
                                    float stdnoise,
                                    int nthreads) const {
-    const SizeType nb      = nbins;
-    const SizeType psum_sz = nb + max_k;
-    if (nthreads <= 1 || nprofiles < 64) {
-        std::vector<float> psum(psum_sz);
-        for (SizeType p = 0; p < nprofiles; ++p) {
-            scores[p] =
-                score_one(folds.subspan(p * nb, nb), stdnoise, psum);
+    score_profiles(folds, scores, nprofiles, nbins, nbins + max_k, nthreads,
+                   [&](std::span<const float> x, std::span<float> psum) {
+                       return score_one(x, stdnoise, psum);
+                   });
+}
+
+DoubleBoxcarScorer::DoubleBoxcarScorer(SizeType nbins_in,
+                                       std::span<const SizeType> widths,
+                                       float double_c2)
+    : nbins(nbins_in),
+      c2(double_c2) {
+    const auto plan = build_canonical_widths(widths, nbins_in);
+    max_k           = plan.max_k;
+    entries.reserve(plan.entries.size());
+    const auto n = static_cast<double>(nbins_in);
+    for (const auto& e : plan.entries) {
+        const auto k = static_cast<double>(e.k);
+        entries.push_back(Entry{
+            .k  = e.k,
+            .hb = static_cast<float>(std::sqrt(n / (k * (n - k)))),
+            .stride =
+                double_partner_stride(static_cast<uint32_t>(nbins_in), e.k),
+            .flags = e.flags,
+        });
+    }
+}
+
+float DoubleBoxcarScorer::score_one(std::span<const float> x,
+                                    float stdnoise,
+                                    std::span<float> pc) const noexcept {
+    const SizeType nb = nbins;
+    centred_prefix_sum(x, max_k, pc);
+
+    const float inv_std = 1.0F / stdnoise;
+    float best_z1       = std::numeric_limits<float>::lowest();
+    float best_s2       = 0.0F;
+    for (const auto& entry : entries) {
+        const SizeType k = entry.k;
+        float max_c      = pc[k] - pc[0];
+        float min_c      = max_c;
+        SizeType i_max   = 0;
+        for (SizeType i = 1; i < nb; ++i) {
+            const float cw = pc[i + k] - pc[i];
+            if (cw > max_c) {
+                max_c = cw;
+                i_max = i;
+            }
+            min_c = cw < min_c ? cw : min_c;
         }
-        return;
-    }
-#if DTS_HAS_OPENMP
-#pragma omp parallel num_threads(nthreads)
-    {
-        std::vector<float> psum(psum_sz);
-#pragma omp for schedule(static)
-        for (std::int64_t p = 0; p < static_cast<std::int64_t>(nprofiles);
-             ++p) {
-            const auto pu = static_cast<SizeType>(p);
-            scores[pu] =
-                score_one(folds.subspan(pu * nb, nb), stdnoise, psum);
+        if ((entry.flags & kCanonNeedNeg) != 0U) {
+            best_z1 = std::max(best_z1, (-min_c * inv_std) * entry.hb);
+        }
+        if ((entry.flags & kCanonNeedPos) == 0U) {
+            continue;
+        }
+        best_z1 = std::max(best_z1, (max_c * inv_std) * entry.hb);
+        if (2 * k > nb / 2) {
+            continue;
+        }
+        // The best box of the same width that does not overlap.
+        const auto arc       = static_cast<uint32_t>(nb - (2 * k) + 1);
+        const uint32_t npart = double_partner_count(arc, entry.stride);
+        float c2_max         = std::numeric_limits<float>::lowest();
+        for (uint32_t t = 0; t < npart; ++t) {
+            SizeType j =
+                i_max + k + double_partner_offset(t, entry.stride, arc);
+            if (j >= nb) {
+                j -= nb;
+            }
+            c2_max = std::max(c2_max, pc[j + k] - pc[j]);
+        }
+        const auto fk    = static_cast<float>(k);
+        const auto fv0   = static_cast<float>(nb - (2 * k));
+        const float csum = max_c + c2_max;
+        if (((max_c * fv0) + (csum * fk)) > 0.0F &&
+            ((c2_max * fv0) + (csum * fk)) > 0.0F) {
+            const float s2 = ((((max_c * max_c) + (c2_max * c2_max)) / fk) +
+                              ((csum * csum) / fv0)) *
+                             (inv_std * inv_std);
+            best_s2        = std::max(best_s2, s2);
         }
     }
-#else
-    std::vector<float> psum(psum_sz);
-    for (SizeType p = 0; p < nprofiles; ++p) {
-        scores[p] = score_one(folds.subspan(p * nb, nb), stdnoise, psum);
-    }
-#endif
+    const float z1_pos = std::max(0.0F, best_z1);
+    const float d2_pen = best_s2 - c2;
+    return (d2_pen > z1_pos * z1_pos) ? std::sqrt(d2_pen) : z1_pos;
+}
+
+void DoubleBoxcarScorer::score_batch(std::span<const float> folds,
+                                     std::span<float> scores,
+                                     SizeType nprofiles,
+                                     float stdnoise,
+                                     int nthreads) const {
+    score_profiles(folds, scores, nprofiles, nbins, nbins + max_k + 1, nthreads,
+                   [&](std::span<const float> x, std::span<float> pc) {
+                       return score_one(x, stdnoise, pc);
+                   });
 }
 
 BoxcarWlseScorer::BoxcarWlseScorer(SizeType nbins_in,
@@ -163,7 +272,7 @@ BoxcarWlseScorer::BoxcarWlseScorer(SizeType nbins_in,
     const auto n = static_cast<double>(nbins_in);
     for (const auto& e : plan.entries) {
         const auto k       = static_cast<double>(e.k);
-        const auto [h, b]  = boxcar_template(nbins_in, e.k);
+        const float b      = boxcar_template(nbins_in, e.k).b;
         const float pi_pos = ((e.flags & kCanonNeedPos) != 0U && e.pos_iw >= 0)
                                  ? priors[static_cast<SizeType>(e.pos_iw)]
                                  : 0.0F;
@@ -178,7 +287,6 @@ BoxcarWlseScorer::BoxcarWlseScorer(SizeType nbins_in,
             .pi_neg = pi_neg,
             .flags  = e.flags,
         });
-        (void)h;
     }
 }
 
@@ -187,18 +295,7 @@ float BoxcarWlseScorer::score_one(std::span<const float> x,
                                   float wlse_tau,
                                   std::span<float> pc) const noexcept {
     const SizeType nb = nbins;
-    float sum         = 0.0F;
-    for (SizeType b = 0; b < nb; ++b) {
-        sum += x[b];
-    }
-    const float mean = sum / static_cast<float>(nb);
-    pc[0]            = 0.0F;
-    for (SizeType b = 0; b < nb; ++b) {
-        pc[b + 1] = pc[b] + (x[b] - mean);
-    }
-    for (SizeType b = 0; b < max_k; ++b) {
-        pc[nb + b + 1] = pc[nb + b] + (x[b] - mean);
-    }
+    centred_prefix_sum(x, max_k, pc);
 
     const float inv_std = 1.0F / stdnoise;
     WlseAccumulator acc;
@@ -237,35 +334,10 @@ void BoxcarWlseScorer::score_batch(std::span<const float> folds,
                                    float stdnoise,
                                    float wlse_tau,
                                    int nthreads) const {
-    const SizeType nb    = nbins;
-    const SizeType pc_sz = nb + max_k + 1;
-    if (nthreads <= 1 || nprofiles < 64) {
-        std::vector<float> pc(pc_sz);
-        for (SizeType p = 0; p < nprofiles; ++p) {
-            scores[p] =
-                score_one(folds.subspan(p * nb, nb), stdnoise, wlse_tau, pc);
-        }
-        return;
-    }
-#if DTS_HAS_OPENMP
-#pragma omp parallel num_threads(nthreads)
-    {
-        std::vector<float> pc(pc_sz);
-#pragma omp for schedule(static)
-        for (std::int64_t p = 0; p < static_cast<std::int64_t>(nprofiles);
-             ++p) {
-            const auto pu = static_cast<SizeType>(p);
-            scores[pu] =
-                score_one(folds.subspan(pu * nb, nb), stdnoise, wlse_tau, pc);
-        }
-    }
-#else
-    std::vector<float> pc(pc_sz);
-    for (SizeType p = 0; p < nprofiles; ++p) {
-        scores[p] =
-            score_one(folds.subspan(p * nb, nb), stdnoise, wlse_tau, pc);
-    }
-#endif
+    score_profiles(folds, scores, nprofiles, nbins, nbins + max_k + 1, nthreads,
+                   [&](std::span<const float> x, std::span<float> pc) {
+                       return score_one(x, stdnoise, wlse_tau, pc);
+                   });
 }
 
 std::vector<float> score_profiles_cpu(std::span<const float> folds,
@@ -284,6 +356,10 @@ std::vector<float> score_profiles_cpu(std::span<const float> folds,
     std::vector<float> scores(nprofiles, 0.0F);
     if (mode == ScoreMode::kBoxcarGlrt) {
         BoxcarGlrtScorer scorer(nbins, widths);
+        scorer.score_batch(folds, scores, nprofiles, stdnoise, nthreads);
+    } else if (mode == ScoreMode::kDoubleBoxcarGlrt) {
+        const DoubleBoxcarScorer scorer(nbins, widths,
+                                        lookup_double_c2(nbins, widths));
         scorer.score_batch(folds, scores, nprofiles, stdnoise, nthreads);
     } else if (is_wlse_mode(mode)) {
         const auto priors =
