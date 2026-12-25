@@ -76,10 +76,10 @@ public:
     }
 
     DTS_HD static constexpr ResultType min() noexcept {
-        return std::numeric_limits<ResultType>::min();
+        return ResultType{0};
     }
     DTS_HD static constexpr ResultType max() noexcept {
-        return std::numeric_limits<ResultType>::max();
+        return ~ResultType{0};
     }
 
 private:

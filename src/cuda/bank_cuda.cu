@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <thrust/device_vector.h>
 #include <thrust/iterator/counting_iterator.h>
+#include <thrust/sequence.h>
 #include <vector>
 
 #include "cuda/cuda_utils.cuh"
@@ -488,7 +489,10 @@ public:
         const auto plan = build_canonical_widths(m_widths, m_nbins);
         m_wmax          = plan.max_k;
         std::vector<BoxWidth> box_h;
-        std::vector<BoxWidth> box_by_len_h(m_wmax + 1U);
+        // RegScorer<NB, WMAX> iterates w = 1..WMAX (WMAX up to 64), so always
+        // pad box_by_len to at least 65 entries with zeroed sentinel slots.
+        std::vector<BoxWidth> box_by_len_h(
+            std::max<SizeType>(m_wmax + 1U, SizeType{65}));
         std::vector<float2> wlse_h;
         if (is_wlse_mode(m_prob.score_mode)) {
             m_wlse_priors = compute_wlse_priors(

@@ -15,6 +15,7 @@
 #include <cuda/std/limits>
 #include <cuda_runtime.h>
 #include <stdexcept>
+#include <utility>
 
 #include "dts/types.hpp"
 #include "cuda/device_rng.cuh"
@@ -95,7 +96,7 @@ template <bool kSfuExp> struct WlseDtsAccum {
             return m_max;
         }
         const float safe_acc =
-            fmaxf(lse_acc, cuda::std::numeric_limits<float>::min());
+            fmaxf(lse_acc, ::cuda::std::numeric_limits<float>::min());
         return m_max + (logf(safe_acc) / tau);
     }
 };
@@ -107,7 +108,7 @@ max_boxcar_snr_from_prefix(const float* __restrict__ prefix,
                            uint32_t nwidths,
                            float inv_stdnoise) {
     const float total_sum = prefix[nbins - 1U];
-    float max_snr         = cuda::std::numeric_limits<float>::lowest();
+    float max_snr         = ::cuda::std::numeric_limits<float>::lowest();
     for (uint32_t iw = 0U; iw < nwidths; ++iw) {
         const BoxWidth box        = widths[iw];
         const uint32_t w          = box.w;
@@ -245,7 +246,7 @@ wlse_boxcar_snr_from_prefix_warp(const float* __restrict__ s_prefix,
         const uint32_t w          = box.w;
         const uint32_t loop_limit = nbins - w;
         if ((box.flags & kBoxNeedNeg) == 0U) {
-            float max_diff = cuda::std::numeric_limits<float>::lowest();
+            float max_diff = ::cuda::std::numeric_limits<float>::lowest();
             if (lane == 0U) {
                 max_diff = s_prefix[w - 1U];
             }
@@ -272,8 +273,8 @@ wlse_boxcar_snr_from_prefix_warp(const float* __restrict__ s_prefix,
                 acc.update(snr, wlse_priors[iw].x, wlse_tau);
             }
         } else {
-            float max_diff = cuda::std::numeric_limits<float>::lowest();
-            float min_diff = cuda::std::numeric_limits<float>::max();
+            float max_diff = ::cuda::std::numeric_limits<float>::lowest();
+            float min_diff = ::cuda::std::numeric_limits<float>::max();
             if (lane == 0U) {
                 const float w0 = s_prefix[w - 1U];
                 max_diff       = w0;
@@ -336,54 +337,55 @@ template <uint32_t NB, uint32_t WMAX> struct RegScorer {
         uint32_t branch,
         uint32_t global_trial,
         const TrialSimParams& p) {
-        TrialNoiseStream rng;
-        rng.init_seq(p.seed, 2U, stage, branch, global_trial, p.normal_lut,
-                     __fsqrt_rn(p.var_add), p.use_philox != 0U);
-        const auto* in4   = reinterpret_cast<const float4*>(in_row);
-        auto* out4        = reinterpret_cast<float4*>(out_row);
-        const auto* prof4 = reinterpret_cast<const float4*>(p.profile);
-
         float prefix[NB];
+        {
+            TrialNoiseStream rng;
+            rng.init_seq(p.seed, 2U, stage, branch, global_trial, p.normal_lut,
+                         __fsqrt_rn(p.var_add), p.use_philox != 0U);
+            const auto* in4   = reinterpret_cast<const float4*>(in_row);
+            auto* out4        = reinterpret_cast<float4*>(out_row);
+            const auto* prof4 = reinterpret_cast<const float4*>(p.profile);
+
 #pragma unroll
-        for (uint32_t j = 0; j < NB / 4; ++j) {
-            const float4 data  = in4[j];
-            const float4 prof  = prof4[j];
-            const float4 noise = rng.next4();
-            const float4 out =
-                make_float4(fmaf(prof.x, branch_scale, noise.x + data.x),
-                            fmaf(prof.y, branch_scale, noise.y + data.y),
-                            fmaf(prof.z, branch_scale, noise.z + data.z),
-                            fmaf(prof.w, branch_scale, noise.w + data.w));
-            if constexpr (kStore) {
-                out4[j] = out;
+            for (uint32_t j = 0; j < NB / 4; ++j) {
+                const float4 data  = in4[j];
+                const float4 prof  = prof4[j];
+                const float4 noise = rng.next4();
+                const float4 out =
+                    make_float4(fmaf(prof.x, branch_scale, noise.x + data.x),
+                                fmaf(prof.y, branch_scale, noise.y + data.y),
+                                fmaf(prof.z, branch_scale, noise.z + data.z),
+                                fmaf(prof.w, branch_scale, noise.w + data.w));
+                if constexpr (kStore) {
+                    out4[j] = out;
+                }
+                prefix[(4 * j) + 0] =
+                    (j == 0) ? out.x : prefix[(4 * j) - 1] + out.x;
+                prefix[(4 * j) + 1] = prefix[(4 * j) + 0] + out.y;
+                prefix[(4 * j) + 2] = prefix[(4 * j) + 1] + out.z;
+                prefix[(4 * j) + 3] = prefix[(4 * j) + 2] + out.w;
             }
-            prefix[(4 * j) + 0] =
-                (j == 0) ? out.x : prefix[(4 * j) - 1] + out.x;
-            prefix[(4 * j) + 1] = prefix[(4 * j) + 0] + out.y;
-            prefix[(4 * j) + 2] = prefix[(4 * j) + 1] + out.z;
-            prefix[(4 * j) + 3] = prefix[(4 * j) + 2] + out.w;
         }
 
         const float total_sum    = prefix[NB - 1];
         const float inv_stdnoise = inv_stdnoise_of(p.var_in, p.var_add);
-        float max_snr            = cuda::std::numeric_limits<float>::lowest();
-#pragma unroll
-        for (uint32_t w = 1; w <= WMAX; ++w) {
-            const BoxWidth box = p.box_by_len[w];
+        float max_snr            = ::cuda::std::numeric_limits<float>::lowest();
+        auto eval_width = [&]<uint32_t W>() __attribute__((always_inline)) {
+            const BoxWidth box = p.box_by_len[W];
             if (box.w == 0) {
-                continue;
+                return;
             }
             if ((box.flags & kBoxNeedNeg) == 0U) {
-                float max_diff = prefix[w - 1];
+                float max_diff = prefix[W - 1];
 #pragma unroll
-                for (uint32_t j = 1; j <= NB - w; ++j) {
+                for (uint32_t j = 1; j <= NB - W; ++j) {
                     max_diff =
-                        fmaxf(max_diff, prefix[j + w - 1] - prefix[j - 1]);
+                        fmaxf(max_diff, prefix[j + W - 1] - prefix[j - 1]);
                 }
 #pragma unroll
-                for (uint32_t j = NB - w + 1; j < NB; ++j) {
+                for (uint32_t j = NB - W + 1; j < NB; ++j) {
                     max_diff = fmaxf(max_diff, (total_sum - prefix[j - 1]) +
-                                                   prefix[j + w - 1 - NB]);
+                                                   prefix[j + W - 1 - NB]);
                 }
                 const float snr =
                     __fmul_rn(__fsub_rn(__fmul_rn(box.hb, max_diff),
@@ -391,19 +393,19 @@ template <uint32_t NB, uint32_t WMAX> struct RegScorer {
                               inv_stdnoise);
                 max_snr = fmaxf(max_snr, snr);
             } else {
-                const float w0 = prefix[w - 1];
+                const float w0 = prefix[W - 1];
                 float max_diff = w0;
                 float min_diff = w0;
 #pragma unroll
-                for (uint32_t j = 1; j <= NB - w; ++j) {
-                    const float diff = prefix[j + w - 1] - prefix[j - 1];
+                for (uint32_t j = 1; j <= NB - W; ++j) {
+                    const float diff = prefix[j + W - 1] - prefix[j - 1];
                     max_diff         = fmaxf(max_diff, diff);
                     min_diff         = fminf(min_diff, diff);
                 }
 #pragma unroll
-                for (uint32_t j = NB - w + 1; j < NB; ++j) {
+                for (uint32_t j = NB - W + 1; j < NB; ++j) {
                     const float diff =
-                        (total_sum - prefix[j - 1]) + prefix[j + w - 1 - NB];
+                        (total_sum - prefix[j - 1]) + prefix[j + W - 1 - NB];
                     max_diff = fmaxf(max_diff, diff);
                     min_diff = fminf(min_diff, diff);
                 }
@@ -420,7 +422,10 @@ template <uint32_t NB, uint32_t WMAX> struct RegScorer {
                               inv_stdnoise);
                 max_snr = fmaxf(max_snr, snr_neg);
             }
-        }
+        };
+        [&]<uint32_t... Is>(std::integer_sequence<uint32_t, Is...>) {
+            (eval_width.template operator()<Is + 1U>(), ...);
+        }(std::make_integer_sequence<uint32_t, WMAX>{});
         return max_snr;
     }
 };
@@ -541,13 +546,13 @@ struct GenericScorer {
         }
 
         const float total_sum = s_prefix[p.nbins - 1U];
-        float max_snr         = cuda::std::numeric_limits<float>::lowest();
+        float max_snr         = ::cuda::std::numeric_limits<float>::lowest();
         for (uint32_t iw = 0U; iw < p.nwidths; ++iw) {
             const BoxWidth box        = p.widths[iw];
             const uint32_t w          = box.w;
             const uint32_t loop_limit = p.nbins - w;
             if ((box.flags & kBoxNeedNeg) == 0U) {
-                float max_diff = cuda::std::numeric_limits<float>::lowest();
+                float max_diff = ::cuda::std::numeric_limits<float>::lowest();
                 if (lane == 0U) {
                     max_diff = s_prefix[w - 1U];
                 }
@@ -574,8 +579,8 @@ struct GenericScorer {
                               inv_stdnoise);
                 max_snr = fmaxf(max_snr, snr);
             } else {
-                float max_diff = cuda::std::numeric_limits<float>::lowest();
-                float min_diff = cuda::std::numeric_limits<float>::max();
+                float max_diff = ::cuda::std::numeric_limits<float>::lowest();
+                float min_diff = ::cuda::std::numeric_limits<float>::max();
                 if (lane == 0U) {
                     const float w0 = s_prefix[w - 1U];
                     max_diff       = w0;
