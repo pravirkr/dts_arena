@@ -50,6 +50,9 @@ std::vector<float> smooth_start(const SignalSample& signal);
 std::vector<float> analytical_start(const SignalSample& signal,
                                     std::span<const float> branching,
                                     double target,
-                                    double w_terminal);
+                                    double w_terminal,
+                                    int nbins       = 160,
+                                    int nquad       = 40,
+                                    double log_span = 10.0);
 
 } // namespace dts::detail

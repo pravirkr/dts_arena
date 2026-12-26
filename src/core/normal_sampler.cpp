@@ -5,7 +5,7 @@
 
 #include "dts/keyed_rng.hpp"
 
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
 
@@ -75,7 +75,7 @@ struct NormalLanes {
     static constexpr float kFracScale =
         1.0F / static_cast<float>(2U << kNormalFracBits);
 };
-#elif defined(__AVX2__) && defined(__FMA__)
+#elif defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
 #define DTS_SIMD_NORMAL
 struct NormalLanes {
     static constexpr SizeType kWords = 8;

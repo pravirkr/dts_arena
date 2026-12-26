@@ -252,7 +252,10 @@ std::vector<float> smooth_start(const SignalSample& signal) {
 std::vector<float> analytical_start(const SignalSample& signal,
                                     std::span<const float> branching,
                                     double target,
-                                    double w_terminal) {
+                                    double w_terminal,
+                                    int nbins,
+                                    int nquad,
+                                    double log_span) {
     const auto& mean = signal.mean();
     const auto& sd   = signal.sd();
     const SizeType m = mean.size();
@@ -266,7 +269,8 @@ std::vector<float> analytical_start(const SignalSample& signal,
                                    static_cast<double>(m + 1));
     }
     const std::vector<double> b =
-        solve_scalar_backward(branching, d, w_terminal).log_bound;
+        solve_scalar_backward(branching, d, w_terminal, nbins, nquad, log_span)
+            .log_bound;
     // Per pilot trial, the constant at which it just survives every stage.
     const double k_eff =
         infer_effective_templates(static_cast<double>(mean[0]), d[0]);

@@ -119,13 +119,28 @@ class _Chains:
         return a0, a1
 
 
-def _crossing(centers: np.ndarray, log_ratio: np.ndarray, near: float) -> float:
+def _crossing(
+    centers: np.ndarray,
+    log_ratio: np.ndarray,
+    near: float,
+    supported: np.ndarray | None = None,
+    free_stage: bool = False,
+) -> float:
     """Score, closest to ``near``, where the log ratio turns positive."""
-    ok = np.isfinite(log_ratio)
+    if free_stage:
+        return float(centers[0])
+    finite = np.isfinite(log_ratio)
+    ok = finite & supported if supported is not None else finite
+    if np.count_nonzero(ok) < 2:
+        ok = finite
     x, y = centers[ok], log_ratio[ok]
     if x.size < 2:
-        # Free survivors (no later cost) need no cut.
-        return float(centers[0]) if np.any(log_ratio == np.inf) else near
+        # Completely disjoint supports: place the cut at the edge of the
+        # +inf region closest to ``near``, rather than dropping to centers[0].
+        pos = np.flatnonzero(log_ratio == np.inf)
+        if pos.size > 0 and pos[0] > 0:
+            return float(centers[pos[0]])
+        return near
     up = np.flatnonzero((y[:-1] <= 0.0) & (y[1:] > 0.0))
     if up.size == 0:
         return float(x[0] if y[-1] > 0.0 else x[-1])
@@ -177,9 +192,20 @@ def _sweep(
             if weight.sum() > 0.0
             else 0.0
         )
+        a0_sum = a0.sum(axis=1, keepdims=True)
+        a1_sum = a1.sum(axis=1, keepdims=True)
+        supported = (a0 >= 1e-4 * np.maximum(a0_sum, 1e-300)) & (
+            a1 >= 1e-4 * np.maximum(a1_sum, 1e-300)
+        )
         root = np.array(
             [
-                _crossing(chains.centers[s], log_ratio[s] + log_price, gamma[s])
+                _crossing(
+                    chains.centers[s],
+                    log_ratio[s] + log_price,
+                    gamma[s],
+                    supported=supported[s],
+                    free_stage=(s == m - 1 and w_terminal == 0.0),
+                )
                 for s in range(m)
             ]
         )
@@ -224,27 +250,32 @@ def solve_markov_yardstick(
     sd = np.maximum(h1.std(axis=1), 0.05)
     gamma = _pinned(h1.mean(axis=1), sd, h1, target_pd)
 
-    best: tuple[float, np.ndarray, float, float] | None = None
-    price, residual = 0.0, np.inf
+    init_cost = engine.evaluate(gamma.astype(np.float32), n_h0=n_h0, n_h1=1024, seed=seed + 3)
+    best: tuple[float, np.ndarray, float, float] = (
+        float(init_cost["real_c"]),
+        gamma.copy(),
+        0.0,
+        np.inf,
+    )
     for r in range(n_rounds):
-        loose = (gamma - 0.5 * sd).astype(np.float32)
+        cur = best[1]
+        loose = (cur - 0.5 * sd).astype(np.float32)
         gen = engine.simulate_h0_genealogy(loose, n_h0, seed + 10 + r)
         chains = _Chains(
             branching,
             h1,
             np.asarray(gen["scores"], dtype=np.float64),
             np.asarray(gen["parent"]),
-            gamma,
+            cur,
             sd,
             n_bins_grid,
         )
-        gamma, price, residual = _sweep(chains, gamma, sd, target_pd, w_terminal, n_sweeps)
-        gamma = _pinned(gamma, sd, h1, target_pd)
+        cand, price, residual = _sweep(chains, cur, sd, target_pd, w_terminal, n_sweeps)
+        cand = _pinned(cand, sd, h1, target_pd)
         # All rounds are costed on the same noise.
-        cost = engine.evaluate(gamma.astype(np.float32), n_h0=n_h0, n_h1=1024, seed=seed + 3)
-        if best is None or cost["real_c"] < best[0]:
-            best = (cost["real_c"], gamma.copy(), price, residual)
-    assert best is not None
+        cost = engine.evaluate(cand.astype(np.float32), n_h0=n_h0, n_h1=1024, seed=seed + 3)
+        if float(cost["real_c"]) < best[0]:
+            best = (float(cost["real_c"]), cand.copy(), price, residual)
     _, gamma, price, residual = best
 
     thresholds = engine.pin_to_target(

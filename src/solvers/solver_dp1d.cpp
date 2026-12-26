@@ -41,6 +41,8 @@ constexpr SizeType kReportNoise    = SizeType{1} << 15U;
 void transfer_to_max(const BankEngine& engine,
                      const Dp1DConfig& config,
                      double target,
+                     int nbins,
+                     int nquad,
                      SolverResult& out) {
     const auto& prob = engine.problem();
     const SizeType m = engine.nstages();
@@ -48,12 +50,18 @@ void transfer_to_max(const BankEngine& engine,
         engine.simulate_h1_scores(config.nsignal,
                                   rng::derive_seed(prob.seed, kSignalTransfer)),
         m, config.nsignal);
-    auto g = detail::analytical_start(signal, prob.branching_pattern, target,
-                                      static_cast<double>(prob.w_terminal));
-    if (g.empty()) {
-        // One stage, or no finite transfer: only the pin decides.
-        g = signal.mean();
-        signal.pin_sd(g, target);
+    std::vector<float> g;
+    if (m == 1 && static_cast<double>(prob.w_terminal) == 0.0) {
+        g.assign(1, kNoCut);
+    } else {
+        g = detail::analytical_start(signal, prob.branching_pattern, target,
+                                     static_cast<double>(prob.w_terminal),
+                                     nbins, nquad, config.log_span);
+        if (g.empty()) {
+            // One stage, or no finite transfer: only the pin decides.
+            g = signal.mean();
+            signal.pin_sd(g, target);
+        }
     }
     out.solver_name = "dp1d_transfer";
     out.thresholds  = std::move(g);
@@ -87,6 +95,7 @@ double gaussian_lower_bound(const ThresholdProblem& problem,
 }
 
 SolverResult solve_dp1d(const BankEngine& engine, const Dp1DConfig& config) {
+    engine.reset_telemetry();
     const auto t0    = std::chrono::steady_clock::now();
     const auto& prob = engine.problem();
     const auto& bp   = prob.branching_pattern;
@@ -202,7 +211,8 @@ SolverResult solve_dp1d(const BankEngine& engine, const Dp1DConfig& config) {
     out.diagnostics.emplace_back("gaussian_lower_bound",
                                  gaussian_lower_bound(prob, delta));
     if (config.transfer_to_max) {
-        transfer_to_max(engine, config, std::clamp(opt_pd, p, 0.995), out);
+        transfer_to_max(engine, config, std::clamp(opt_pd, p, 0.995), kL, kQ,
+                        out);
     }
     out.telemetry          = engine.telemetry();
     out.telemetry.solve_ms = std::chrono::duration<double, std::milli>(

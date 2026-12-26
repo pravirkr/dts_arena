@@ -862,6 +862,9 @@ void ScorerLaunch<Scorer>::h1_pruned_stage(cudaStream_t stream,
                                            uint32_t trial_offset,
                                            float threshold,
                                            float min_margin) {
+    if (n_active == 0U) {
+        return;
+    }
     h1_pruned_stage_kernel<Scorer>
         <<<stage_grid<kRowLanes<Scorer>>(n_active), kStageBlock, 0, stream>>>(
             in_folds, out_folds, active_slot, active_trial, margins, keep, p,

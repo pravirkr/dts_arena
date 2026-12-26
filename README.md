@@ -24,7 +24,7 @@ Standalone **CPU + CUDA** C++20/Python benchmark arena for Dynamic Threshold Sch
 
 ## Prerequisites
 
-- CMake 3.25 or newer, Ninja and a C++20 compiler. OpenMP is optional.
+- CMake 3.25 or newer for `--preset` (3.22+ otherwise), Ninja and a C++20 compiler. OpenMP is optional.
 - Python 3.11 or newer with `pybind11`, `numpy` and `matplotlib`, plus `pytest` and `pytest-xdist` for the Python tests.
 - Catch2 v3 for the C++ tests. CMake stops if it is missing; `-DDTS_BUILD_TESTS=OFF` builds without them.
 - For the GPU backend, a CUDA toolkit with `nvcc`, cuRAND and Thrust (tested with 12.4). Without `nvcc` the build is CPU-only.
@@ -69,12 +69,13 @@ python3 scripts/verify_against_loki.py --exec cuda --nthreads 4
 
 ## Benchmark Matrix
 
-Reproduces every table of [docs/benchmarks.md](docs/benchmarks.md). Needs a CUDA build, and a built `loki` for the parity suite:
+Full numerical outputs live in [data/bench_summary.json](data/bench_summary.json) and are plotted into `docs/figures/` for [docs/benchmarks.md](docs/benchmarks.md). Running the matrix needs a CUDA build (and a built `loki` for the parity suite):
 
 ```bash
 python3 scripts/run_benchmarks.py --quick           # about a minute
 python3 scripts/run_benchmarks.py --full --dry-run  # estimates the run time
-python3 scripts/run_benchmarks.py --full
+python3 scripts/run_benchmarks.py --full --plots docs/figures
+python3 scripts/plot_benchmarks.py                  # replot from data/bench_summary.json
 ```
 
 ## Arena CLI

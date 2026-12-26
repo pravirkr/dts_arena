@@ -364,10 +364,15 @@ SolverResult solve_shared(const BankEngine& engine, const GridConfig& config) {
         out.solver_name       = "shared_raw";
         out.thresholds        = pass.best_path;
         out.search_thresholds = pass.best_path;
+        out.eval_states       = solvers::backtrack_states(
+            pass.states, pass.thresholds, pass.probs, engine.nstages(),
+            pass.thresholds.size(), pass.probs.size(), pass.best_cell);
+        out.peak_n            = peak_population(out.eval_states);
         out.claimed_c         = search_c;
         out.claimed_pd        = search_pd;
         out.claimed_cost      = search_pd > 0.0 ? search_c / search_pd
                                                 : std::numeric_limits<double>::max();
+        out.telemetry         = engine.telemetry();
         out.telemetry.solve_ms = ms;
         return out;
     }

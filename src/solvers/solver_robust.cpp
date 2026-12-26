@@ -173,11 +173,19 @@ SolverResult solve_robust(const BankEngine& engine, const GridConfig& config) {
     if (!config.run_solve) {
         // The refined search schedule, with its cost and Pd on the samples
         // that chose it.
-        const auto [c, pd] = measure(best_path, sel_noise_seed);
+        const auto st  = engine.evaluate_schedule(best_path, nnoise,
+                                                  sel_noise_seed, true);
+        const auto mar = bank_sel->margins(best_path);
+        const auto cnt =
+            std::ranges::count_if(mar, [](float m) { return m > 0.0F; });
+        const double c  = total_cost(st.back(), w_term);
+        const double pd = static_cast<double>(cnt) / static_cast<double>(nbank);
         SolverResult out;
         out.solver_name       = "robust_raw";
         out.search_thresholds = best_path;
         out.thresholds        = std::move(best_path);
+        out.eval_states       = st;
+        out.peak_n            = peak_population(out.eval_states);
         out.claimed_c         = c;
         out.claimed_pd        = pd;
         out.claimed_cost =

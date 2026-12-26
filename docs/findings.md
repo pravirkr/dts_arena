@@ -21,7 +21,7 @@ profile as the template, this is a valid lower bound for every schedule on the
 same folds. For a maximum over templates it can be very loose, because it knows
 the phase and the shape: `descent` is within 7% of it on short trees, a factor of 2
 above it on chained regions and more than 100 times above it on the 127-stage
-production pattern ([benchmark](benchmarks.md#distance-to-the-known-profile-bound)).
+production pattern ([benchmark](benchmarks.md#solvers)).
 Bounds that reveal the phase only at a late stage are tighter, and still leave a factor
 of several.
 
@@ -63,14 +63,16 @@ schedules and no production solver:
   pattern take 2.3 GB;
 - the approximation misprices single blocks of thresholds by -20% to +18%
   against an exact count on a noise genealogy;
-- the fixed point is not unique, and late thresholds sometimes drop to the edge
-  of the grid. In the [benchmark](benchmarks.md#solvers), 3 of 112 solves on long
-  patterns cost 1.4 times as much as `descent` or more, one of them over 1000 times.
+- the fixed point is not unique, and sparse tail density in the 64-bin
+  implementation can trigger spurious crossings (3 of 112 long-pattern solves
+  in the recorded [benchmark](benchmarks.md#solvers) diverged by 1.4× to 3,456×;
+  tail-support filtering and monotonic round restarts in `dts.markov` fix that
+  failure mode).
 
-It does show what is left to gain. When it converges it is usually cheaper than
-`descent` at equal Pd, by 2.3% in the median over those solves, with the same number
-of signal trials. An earlier study with a larger budget for both found a
-difference of 0.1 to 0.8%.
+It does show what is left to gain. In the recorded benchmark it is cheaper than
+`descent` at equal Pd in 101 of 112 long-pattern solves (median 2.3% over all
+112, 2.4% over the 109 that converged), with the same number of signal trials.
+An earlier study with a larger budget for both found a difference of 0.1 to 0.8%.
 
 ### Simple rules are not a substitute for a solver
 
@@ -101,8 +103,8 @@ the reference at the union of the two schedules keeps both on the same noise.
 - **C is not memory.** The descent minimises the total work. On one plan the peak
   population rose by 34% while C fell.
 - **Short trees have little to gain.** Below about 32 stages at moderate S/N, C is
-  close to the 1 + B_0 plus one node per stage that any schedule pays, and most
-  solvers tie at equal Pd.
+  close to the 1 + B_0 floor that any schedule pays, and most solvers tie at
+  equal Pd.
 
 ## Score statistics
 

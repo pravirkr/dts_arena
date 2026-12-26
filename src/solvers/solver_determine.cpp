@@ -14,6 +14,7 @@ namespace dts {
 SolverResult solve_determine(const BankEngine& engine,
                              std::span<const float> survive_probs,
                              SizeType ntrials) {
+    engine.reset_telemetry();
     const auto t0    = std::chrono::steady_clock::now();
     const auto& prob = engine.problem();
     const SizeType m = engine.nstages();

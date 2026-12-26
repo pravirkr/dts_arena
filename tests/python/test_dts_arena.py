@@ -469,3 +469,82 @@ def test_heuristic_schemes():
         heuristics.solve_heuristic(_engine(bp, score_mode="cw_2f"), "bound")
     with pytest.raises(ValueError, match="Unknown"):
         heuristics.solve_heuristic(eng, "nope")
+
+
+def test_markov_tail_support_and_boxcar_glrt():
+    # Spurious sparse-tail negative dip should not override an all-positive bulk.
+    centers = np.linspace(2.5, 6.0, 64)
+    log_ratio = np.full(64, 0.8)
+    log_ratio[-4] = -2.5
+    log_ratio[-3:] = 0.2
+    supported = np.ones(64, dtype=bool)
+    supported[-6:] = False
+    assert markov._crossing(centers, log_ratio, near=3.2, supported=supported) == pytest.approx(
+        centers[0]
+    )
+    assert markov._crossing(centers, np.full(64, np.inf), near=3.2, free_stage=True) == pytest.approx(
+        centers[0]
+    )
+
+    bp = np.array([2.0, 2.5, 1.5, 2.0, 1.5, 1.0, 2.0, 1.0], dtype=np.float32)
+    eng = _engine(bp, nbins=32, snr_final=8.0, min_pd=0.2)
+    res = markov.solve_markov_yardstick(eng, n_h1=4096, n_h0=2048, n_rounds=2, n_sweeps=25, seed=99)
+    assert np.isfinite(res["claimed_c"]) and res["claimed_c"] > 0.0
+    assert res["claimed_pd"] == pytest.approx(0.2, abs=0.04)
+
+    with pytest.raises(ValueError, match="pin"):
+        markov.solve_markov_yardstick(_engine(bp, pd_policy="free"))
+
+
+def test_cw_2f_red_noise_and_empty_h0_floor():
+    bp = np.array([2.0, 2.0, 1.5, 2.0, 1.5, 1.0], dtype=np.float32)
+    cw_eng = _engine(bp, score_mode="cw_2f", snr_final=9.0, min_pd=0.2)
+    cw_res = dts.solve_descent(cw_eng)
+    assert cw_res["delivery"] == "met"
+    assert cw_res["claimed_pd"] >= 0.18
+
+    q = dts.calibrate_red_noise_q(32, 9, 1.0, 1.5)
+    red_eng = _engine(bp, nbins=32, snr_final=9.0, min_pd=0.2, red_noise_q=q)
+    red_res = dts.solve_descent(red_eng)
+    assert red_res["delivery"] == "met"
+    assert red_res["peak_n"] > 0.0
+
+    # Empty-H0 argmax floor from Python: pass_rate == 1/ntrials and nonzero real_c.
+    eng = _engine(bp, nbins=32, snr_final=8.0, min_pd=0.2)
+    high = np.full(len(bp), 1e4, dtype=np.float32)
+    gen = eng.simulate_h0_genealogy(high, 1024, 17)
+    np.testing.assert_allclose(gen["pass_rate"], 1.0 / 1024.0, rtol=1e-6)
+    ev = eng.evaluate(high, n_h0=1024, n_h1=256, seed=18)
+    assert ev["real_c"] > 1.0
+
+    # Raw (run_solve=False) shared/robust populate peak_n.
+    grid_cfg = dts.GridConfig()
+    grid_cfg.ntrials = 256
+    grid_cfg.nthresholds = 12
+    grid_cfg.nprobs = 8
+    grid_cfg.run_solve = False
+    assert dts.solve_shared(eng, grid_cfg)["peak_n"] > 0.0
+    assert dts.solve_robust(eng, grid_cfg)["peak_n"] > 0.0
+
+
+def test_run_benchmarks_pm_formatting():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    scripts_dir = Path(__file__).resolve().parents[2] / "scripts"
+    sys.path.insert(0, str(scripts_dir))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "run_benchmarks", scripts_dir / "run_benchmarks.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop("run_benchmarks", None)
+        sys.path.remove(str(scripts_dir))
+    assert mod.pm(1.0, 0.0, is_ref=True) == "1"
+    assert mod.pm(2.5, 0.0, is_ref=False) == "2.500 ± 0.000"
+    assert mod.pm(None, None) == "–"

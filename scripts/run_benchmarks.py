@@ -312,6 +312,9 @@ KINDS = {"solver": run_solver, "cw": run_cw, "scorers": run_scorers}
 def job_main(job: Job, mode: Mode, path: Path, stamp: str, cores: list[int]) -> None:
     if cores:
         os.sched_setaffinity(0, cores)
+    if job.params.get("nthreads", 1) == 1:
+        for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            os.environ[var] = "1"
     rows = list(KINDS[job.kind](job.params, job.seeds, mode))
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
     out = asdict(job) | {"stamp": stamp, "rss_gb": rss, "rows": rows}
@@ -456,8 +459,9 @@ def run_stage(
     slots: list[list[int]],
     mode: Mode,
     outdir: Path,
-    stamp: str,
+    stamp_for: Any,
     max_gb: float,
+    max_gpu_jobs: int | None = None,
 ) -> int:
     """Run jobs on the core sets in ``slots``, within ``max_gb``. Returns the
     number of failures."""
@@ -467,20 +471,31 @@ def run_stage(
     active: list[tuple[Any, Job, list[int]]] = []
     done = failed = 0
     t0 = time.monotonic()
+
+    def uses_gpu(job: Job) -> bool:
+        return job.kind == "scorers" or job.params.get("exec") == "cuda"
+
     while todo or active:
         used = sum(j.gb for _, j, _ in active)
+        gpu_active = sum(1 for _, j, _ in active if uses_gpu(j))
         for job in list(todo):
             if not free:
                 break
             if used + job.gb > max_gb and active:
                 continue
+            if max_gpu_jobs is not None and uses_gpu(job) and gpu_active >= max_gpu_jobs:
+                continue
             cores = free.pop()
             path = outdir / "jobs" / f"{job.ident}.json"
-            proc = ctx.Process(target=job_main, args=(job, mode, path, stamp, cores))
+            proc = ctx.Process(
+                target=job_main, args=(job, mode, path, stamp_for(job), cores)
+            )
             proc.start()
             todo.remove(job)
             active.append((proc, job, cores))
             used += job.gb
+            if uses_gpu(job):
+                gpu_active += 1
         time.sleep(0.05)
         for item in [a for a in active if not a[0].is_alive()]:
             proc, job, cores = item
@@ -509,13 +524,15 @@ def core_sets(spec: str | None, njobs: int) -> tuple[list[list[int]], list[list[
     return [[c] for c in cores[:njobs]], [cores[i : i + 4] for i in range(0, len(cores) - 3, 4)]
 
 
-def load_rows(jobs: list[Job], outdir: Path, stamp: str) -> list[tuple[Job, dict[str, Any]]]:
+def load_rows(
+    jobs: list[Job], outdir: Path, stamp_for: Any
+) -> list[tuple[Job, dict[str, Any]]]:
     out = []
     for job in jobs:
         path = outdir / "jobs" / f"{job.ident}.json"
         if path.exists():
             data = json.loads(path.read_text())
-            if data["stamp"] == stamp:
+            if data["stamp"] == stamp_for(job):
                 out.append((job, data))
     return out
 
@@ -738,11 +755,11 @@ def pct(x: float | None) -> str:
     return "–" if x is None else f"{100 * x:+.1f}%"
 
 
-def pm(x: float | None, se: float | None) -> str:
+def pm(x: float | None, se: float | None, *, is_ref: bool = False) -> str:
     if x is None:
         return "–"
-    if se == 0.0:
-        return "1"  # the reference itself
+    if is_ref:
+        return "1"
     return f"{x:.3f}" if se is None else f"{x:.3f} ± {x * se:.3f}"
 
 
@@ -788,7 +805,11 @@ def table_a(rows: list[dict[str, Any]]) -> str:
                 "–" if r["real_c_cv"] is None else f"{100 * r['real_c_cv']:.1f}%",
                 f"{r['real_pd_min']:.3f}–{r['real_pd_max']:.3f}",
                 pct(r["pd_bias"]),
-                pm(r["c_over_descent"], r["c_over_descent_se"]),
+                pm(
+                    r["c_over_descent"],
+                    r["c_over_descent_se"],
+                    is_ref=(r["solver"] == "descent"),
+                ),
                 num(r["cost_over_descent"]),
                 big(r["peak_n"]),
                 *ms,
@@ -868,8 +889,12 @@ def make_tables(s: dict[str, Any]) -> dict[str, str]:
                 [
                     *regime_name(r),
                     f"`{r['arm']}`",
-                    pm(r["c_ratio"], r["c_ratio_se"]),
-                    pm(r["call7_ratio"], r["call7_ratio_se"]),
+                    pm(r["c_ratio"], r["c_ratio_se"], is_ref=(r["arm"] == "boxcar_glrt")),
+                    pm(
+                        r["call7_ratio"],
+                        r["call7_ratio_se"],
+                        is_ref=(r["arm"] == "boxcar_glrt"),
+                    ),
                     f"{r['binder']} ({r['binder_seeds']}/{r['nseeds']})",
                     num(r["max_l_ratio"]),
                     num(r["ep_gpu"]),
@@ -938,7 +963,11 @@ def make_tables(s: dict[str, Any]) -> dict[str, str]:
                     f"{r['real_pd_min']:.3f}–{r['real_pd_max']:.3f}",
                     pct(r["pd_bias"]),
                     f"{r['misses']}/{r['nseeds']}",
-                    pm(r["c_over_descent"], r["c_over_descent_se"]),
+                    pm(
+                        r["c_over_descent"],
+                        r["c_over_descent_se"],
+                        is_ref=(r["solver"] == "descent"),
+                    ),
                     msec(r["cpu1_ms"]),
                 ]
                 for r in suites["C"]["cw_2f"]
@@ -1012,7 +1041,7 @@ def update_docs(path: Path, tables: dict[str, str]) -> None:
         return f"<!-- bench:{name} -->\n{tables[name]}\n<!-- /bench -->"
 
     text = path.read_text(encoding="utf-8")
-    new = re.sub(r"<!-- bench:([\w-]+) -->\n.*?<!-- /bench -->", fill, text, flags=re.S)
+    new = re.sub(r"<!-- bench:([\w-]+) -->\n.*?<!-- /bench -->", fill, text, flags=re.DOTALL)
     path.write_text(new, encoding="utf-8")
 
 
@@ -1034,12 +1063,20 @@ def _version(cmd: list[str], pattern: str) -> str:
 def provenance(mode: Mode) -> dict[str, Any]:
     root = str(_loki.DTS_ROOT)
     cpu = platform.processor() or platform.machine()
-    gcc = _version([os.environ.get("CXX", "g++"), "--version"], r"(\d+\.\d+\.\d+)")
+    cxx_raw = _output([os.environ.get("CXX", "g++"), "--version"]).splitlines()
+    cxx_line = cxx_raw[0] if cxx_raw else "unknown"
+    m_ver = re.search(r"(\d+\.\d+\.\d+)", cxx_line)
+    if "clang" in cxx_line.lower():
+        compiler = f"Clang {m_ver.group(1)}" if m_ver else "Clang"
+    else:
+        compiler = f"GCC {m_ver.group(1)}" if m_ver else cxx_line
     info = Path("/proc/cpuinfo")
     if info.exists():
         m = re.search(r"model name\s*:\s*(.+)", info.read_text())
         cpu = m.group(1) if m else cpu
-    dirty = _output(["git", "-C", root, "status", "--porcelain", "--", "src", "include"])
+    dirty = _output(
+        ["git", "-C", root, "status", "--porcelain", "--", "src", "include", "python", "scripts", "data"]
+    )
     # nvidia-smi lists every device: take the visible one.
     gpu_id = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0] or "0"
     query = ["nvidia-smi", "-i", gpu_id, "--format=csv,noheader"]
@@ -1050,9 +1087,9 @@ def provenance(mode: Mode) -> dict[str, Any]:
         "driver": _output([*query, "--query-gpu=driver_version"]) or "none",
         "CUDA": _version(["nvcc", "--version"], r"V([\d.]+)"),
         "CPU": cpu,
-        "compiler": f"GCC {gcc}",
+        "compiler": compiler,
         "dts_arena_commit": _output(["git", "-C", root, "rev-parse", "--short", "HEAD"])
-        + (" (modified core)" if dirty else ""),
+        + (" (modified)" if dirty else ""),
         "seeds": mode.seeds,
         "fresh_trials": f"{mode.n_h0} noise, {mode.n_h1} signal",
     }
@@ -1080,6 +1117,55 @@ def run_suite_d(args: argparse.Namespace, outdir: Path, stamp: str, quick: bool)
     return failed
 
 
+def _file_hash(paths: Iterable[Path], extra: bytes = b"") -> str:
+    h = hashlib.sha256(extra)
+    for p in sorted(paths):
+        if p.exists():
+            h.update(p.name.encode())
+            h.update(b"\0")
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def make_stamp_fn(mode: Mode) -> tuple[Any, str]:
+    """Build per-job cache stamps covering both `_dts` and Python/data inputs."""
+    root = _loki.DTS_ROOT
+    library = Path(sys.modules["dts._dts"].__file__ or "")
+    py_dir = root / "python" / "dts"
+    data_files = [
+        root / "data" / "branching_catalog.json",
+        root / "data" / "wlse_weights.json",
+    ]
+    common = [library, Path(__file__), py_dir / "branching.py", *data_files]
+    mode_bytes = repr(mode).encode()
+
+    cache: dict[tuple[str, str], str] = {}
+
+    def stamp_for(job: Job) -> str:
+        solver = str(job.params.get("solver", ""))
+        key = (job.kind, solver)
+        if key not in cache:
+            deps = list(common)
+            if job.kind == "scorers":
+                deps += [
+                    py_dir / "arena.py",
+                    py_dir / "morphologies.py",
+                    py_dir / "ep_wallclock.py",
+                ]
+            elif solver == "markov":
+                deps.append(py_dir / "markov.py")
+            elif solver in ("bound", "trials", "constant_load"):
+                deps.append(py_dir / "heuristics.py")
+            cache[key] = _file_hash(deps, mode_bytes)
+        return cache[key]
+
+    suite_d_stamp = _file_hash(
+        [library, Path(__file__).with_name("verify_against_loki.py"), Path(__file__).with_name("_loki.py")],
+        mode_bytes,
+    )
+    return stamp_for, suite_d_stamp
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1090,12 +1176,23 @@ def main() -> int:
     parser.add_argument("--suites", nargs="+", choices=list("ABCD"), default=list("ABCD"))
     parser.add_argument("--outdir", type=Path, help="default: results/<mode>")
     parser.add_argument("--jobs", type=int, default=8, help="processes of the untimed stage")
+    parser.add_argument(
+        "--gpu-jobs",
+        type=int,
+        default=1,
+        help="concurrent GPU jobs in the untimed stage (default: 1)",
+    )
     parser.add_argument("--cores", help="cores to pin to, such as 0-7")
     parser.add_argument("--max-gb", type=float, default=48.0, help="memory of all jobs together")
     parser.add_argument("--loki-root", type=Path, default=_loki.default_root())
     parser.add_argument("--dry-run", action="store_true", help="only estimate the run time")
     parser.add_argument("--report-only", action="store_true", help="summarize finished jobs")
     parser.add_argument("--update-docs", type=Path, help="Markdown file with bench: blocks")
+    parser.add_argument(
+        "--plots",
+        type=Path,
+        help="directory in which to write comparison figures via plot_benchmarks.py",
+    )
     args = parser.parse_args()
 
     mode = MODES["full" if args.full else "quick"]
@@ -1104,26 +1201,27 @@ def main() -> int:
     if not dts.cuda_available() and not args.report_only:
         raise SystemExit("The benchmark matrix needs a CUDA build")
 
-    # Results of another build or another run size are not reused.
-    library = Path(sys.modules["dts._dts"].__file__ or "")
-    stamp = hashlib.sha256(library.read_bytes() + repr(mode).encode()).hexdigest()[:16]
+    # Results of another build, Python/data revision, or run size are not reused.
+    stamp_for, suite_d_stamp = make_stamp_fn(mode)
     builders = {"A": suite_a, "B": suite_b, "C": suite_c}
     jobs = {s: builders[s](mode) for s in args.suites if s in builders}
 
     failed = 0
     if not args.report_only:
-        done = {j.ident for s in jobs for j, _ in load_rows(jobs[s], outdir, stamp)}
+        done = {j.ident for s in jobs for j, _ in load_rows(jobs[s], outdir, stamp_for)}
         todo = [j for s in jobs for j in jobs[s] if j.ident not in done]
         single, quad = core_sets(args.cores, args.jobs)
-        os.environ.setdefault("OMP_NUM_THREADS", "1")
+        os.environ["OMP_NUM_THREADS"] = "1"
+        os.environ["OPENBLAS_NUM_THREADS"] = "1"
+        os.environ["MKL_NUM_THREADS"] = "1"
         t0 = time.monotonic()
-        stages = (("cuda", single[:1]), ("cpu", quad), ("pool", single))
+        stages = (("cuda", single[:1], 1), ("cpu", quad, None), ("pool", single, args.gpu_jobs))
         total = sum(
             max(
                 sum(j.cost for j in batch) / len(slots),
                 sum(j.cost * j.gb for j in batch) / args.max_gb,
             )
-            for stage, slots in stages
+            for stage, slots, _ in stages
             if (batch := [j for j in todo if j.stage == stage])
         )
         print(
@@ -1133,16 +1231,16 @@ def main() -> int:
         )
         if args.dry_run:
             return 0
-        for stage, slots in stages:
+        for stage, slots, gpu_cap in stages:
             batch = [j for j in todo if j.stage == stage]
             print(f"stage {stage}: {len(batch)} jobs", flush=True)
-            failed += run_stage(batch, slots, mode, outdir, stamp, args.max_gb)
+            failed += run_stage(batch, slots, mode, outdir, stamp_for, args.max_gb, gpu_cap)
         if "D" in args.suites:
-            failed += run_suite_d(args, outdir, stamp, mode.name == "quick")
+            failed += run_suite_d(args, outdir, suite_d_stamp, mode.name == "quick")
         print(f"finished in {(time.monotonic() - t0) / 60:.1f} min, {failed} failed", flush=True)
 
     summary: dict[str, Any] = {"provenance": provenance(mode), "suites": {}}
-    finished = {s: load_rows(jobs[s], outdir, stamp) for s in jobs}
+    finished = {s: load_rows(jobs[s], outdir, stamp_for) for s in jobs}
     missing = sum(len(jobs[s]) - len(finished[s]) for s in jobs)
     if missing:
         print(f"{missing} jobs have no result: the summary is partial")
@@ -1152,18 +1250,25 @@ def main() -> int:
         summary["suites"]["B"] = summarize_b(finished["B"], mode)
     if finished.get("C"):
         summary["suites"]["C"] = summarize_c(finished["C"])
-    parity = [p for e in ("cpu", "cuda") if (p := parity_file(outdir, e, stamp)).exists()]
+    parity = [p for e in ("cpu", "cuda") if (p := parity_file(outdir, e, suite_d_stamp)).exists()]
     if "D" in args.suites and parity:
         data = [json.loads(p.read_text()) for p in parity]
         summary["provenance"]["loki_commit"] = data[0]["loki_commit"]
         summary["suites"]["D"] = {"rows": [r for d in data for r in d["rows"]]}
-    (outdir / "bench_summary.json").write_text(json.dumps(summary, indent=1))
+    summary_path = outdir / "bench_summary.json"
+    summary_path.write_text(json.dumps(summary, indent=1))
     tables = make_tables(summary)
     text = "\n\n".join(f"## {name}\n\n{body}" for name, body in tables.items())
     (outdir / "tables.md").write_text(text + "\n", encoding="utf-8")
-    print(f"wrote {outdir / 'bench_summary.json'} and tables.md")
+    print(f"wrote {summary_path} and tables.md")
     if args.update_docs is not None:
         update_docs(args.update_docs, tables)
+    if args.plots is not None:
+        plot_script = Path(__file__).with_name("plot_benchmarks.py")
+        subprocess.run(
+            [sys.executable, str(plot_script), "--summary", str(summary_path), "--outdir", str(args.plots)],
+            check=True,
+        )
     return 1 if failed or missing else 0
 
 

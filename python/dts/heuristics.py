@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-OPEN = -10.0  # a threshold that every score passes
+OPEN = -1e6  # a threshold that every score passes
 
 
 def bound_scheme(nstages: int, snr_final: float) -> np.ndarray:
@@ -31,7 +31,15 @@ def trials_scheme(branching: np.ndarray, snr_final: float) -> np.ndarray:
     """The bound, capped at the normal quantile 1 - 1 / N_s."""
     log_nodes = np.cumsum(np.log(np.asarray(branching, dtype=np.float64)))
     normal = NormalDist()
-    cap = [-normal.inv_cdf(np.exp(-x)) if x > 0.0 else OPEN for x in log_nodes]
+    cap = []
+    for x in log_nodes:
+        if x <= 0.0:
+            cap.append(OPEN)
+        elif x <= 700.0:
+            cap.append(-normal.inv_cdf(float(np.exp(-x))))
+        else:
+            # Asymptotic inverse normal tail: Phi^{-1}(1 - e^{-x}) ~ sqrt(2x - ln(4 pi x)).
+            cap.append(float(np.sqrt(2.0 * x - np.log(4.0 * np.pi * x))))
     return np.minimum(bound_scheme(len(cap), snr_final), cap)
 
 
