@@ -700,17 +700,27 @@ def plot_cost_frontier(summary: dict[str, Any], outdir: Path) -> Path:
 
 
 def main() -> int:
+    default_exec = "cuda" if dts.cuda_available() else "cpu"
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--preset", choices=sorted(PRESETS), default="prod_127")
     parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY)
     parser.add_argument("--outdir", type=Path, default=DEFAULT_OUTDIR)
     parser.add_argument("--compute", action="store_true", help="recompute summary JSON before plotting")
-    parser.add_argument("--exec", dest="exec_mode", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--nthreads", type=int, default=2)
+    parser.add_argument("--exec", dest="exec_mode", choices=("cpu", "cuda"), default=default_exec)
+    parser.add_argument("--nthreads", type=int, default=4 if default_exec == "cuda" else 2)
+    parser.add_argument("--n-h0", type=int, default=1 << 19 if default_exec == "cuda" else EVAL_H0)
+    parser.add_argument("--n-h1", type=int, default=1 << 18 if default_exec == "cuda" else EVAL_H1)
     args = parser.parse_args()
 
     if args.compute or not args.summary.exists():
-        summary = compute_summary(args.preset, exec_mode=args.exec_mode, nthreads=args.nthreads)
+        summary = compute_summary(
+            args.preset,
+            exec_mode=args.exec_mode,
+            nthreads=args.nthreads,
+            n_h0=args.n_h0,
+            n_h1=args.n_h1,
+        )
+        summary["config"]["exec"] = args.exec_mode
         args.summary.parent.mkdir(parents=True, exist_ok=True)
         args.summary.write_text(json.dumps(summary, separators=(",", ":")) + "\n", encoding="utf-8")
         print(f"wrote {args.summary}")
