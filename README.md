@@ -17,6 +17,7 @@ Standalone **CPU + CUDA** C++20/Python benchmark arena for Dynamic Threshold Sch
 - **All Solvers Sharing One CPU+CUDA BankEngine:**
   - `descent` (CPU + CUDA: wide first pin, analytical/smooth/flat starts, Dinkelbach `free` policy, 2-bit union paired audit with Lee–Whiteley variance),
   - `shared`, `robust`, `improved` (+ `calibrate`), `legacy`, `determine_scheme`,
+  - rule-based baselines `bound`, `trials`, `constant_load` (`dts.heuristics`),
   - Exact 1D backward distributional DP (`dp1d`) + marginal Gaussian lower bound + Python coupled Markov fixed-point yardstick (`dts.markov`).
 - **Universal Fresh-Bank Evaluator & EP Wall-Clock Model:**
   - Solver-agnostic `FreshBankEvaluator` (`2^19` H0 / `2^18` H1), 7-morphology `Call7` / binder / `maxL/L0`, `dts.ep_wallclock` (measured GPU `ns/leaf` + CPU SIMD boxcar share), frozen 25-pattern `data/branching_catalog.json`, and `dts.branching` synthetic generators.

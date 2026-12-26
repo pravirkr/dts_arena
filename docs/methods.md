@@ -83,6 +83,8 @@ on CUDA, and return a schedule with their own estimate of C and Pd.
 | `shared` | grid DP, Pd counted on shared signal trials, then repair on fresh samples | host, sampling on the engine |
 | `robust` | `shared` twice, a shortlist and block moves | host, sampling on the engine |
 | `determine_scheme` | prescribed survival probability per stage | host |
+| `bound`, `trials` | closed-form rules | Python |
+| `constant_load` | prescribed noise survival per stage | Python, sampling on the engine |
 | `descent` | block moves of a whole schedule on fixed samples | host, sampling on the engine |
 | `dp1d` | exact backward recursion for one known template | host |
 | `markov` | fixed point of the optimality condition of a Markov chain in the score | Python, sampling on the engine |
@@ -122,6 +124,23 @@ Walks forward and sets each threshold to the quantile of the surviving signal
 scores that gives a prescribed survival probability. The benchmarks use the same
 probability at every stage, `min_pd`^(1/M). It shows what a schedule costs that
 ignores the branching pattern.
+
+### Simple rules: `bound`, `trials`, `constant_load`
+
+Baselines without an optimiser, in `dts.heuristics`.
+
+- **`bound`** follows the noise-free signal, whose S/N² grows in proportion to time:
+  $\gamma_s = \mathrm{SNR}_{\text{final}} \sqrt{(s+2)/(M+1)}$.
+- **`trials`** takes the lower of that bound and the normal quantile
+  1 - 1/N_s, with N_s = B_0 ... B_s the nodes of the unpruned tree.
+- **`constant_load`** keeps every node over the first stages. After them it cuts the
+  noise to a fraction 1/B_s at each stage, which holds the number of nodes constant.
+  The thresholds are quantiles of simulated noise scores. It opens the fewest stages
+  that reach `min_pd`.
+
+`bound` and `trials` do not know the target Pd and take the one they get. All three
+are compared with the solvers after the common shift to `min_pd`, like every other
+schedule. They do not apply to `cw_2f`, whose S/N does not grow as the root of time.
 
 ### `descent`
 

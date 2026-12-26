@@ -27,6 +27,7 @@ from . import (
     branching,
     ep_wallclock,
     generate_box_widths,
+    heuristics,
     markov,
     morphologies,
     solve_descent,
@@ -112,6 +113,15 @@ def run_single_solver(
         p_step = float(engine.problem.min_pd ** (1.0 / nstages))
         sp = np.full(nstages, p_step, dtype=np.float32)
         return solve_determine(engine, sp, ntrials=1024 if quick else 4096)
+
+    if solver in ("bound", "trials", "constant_load"):
+        return heuristics.solve_heuristic(
+            engine,
+            solver,
+            n_h0=2048 if quick else 8192,
+            n_h1=8192 if quick else 32768,
+            seed=1000 * int(engine.problem.seed),
+        )
 
     if solver == "dp1d":
         return solve_dp1d(engine, Dp1DConfig())

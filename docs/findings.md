@@ -72,6 +72,15 @@ It does show what is left to gain. When it converges it is usually cheaper than
 of signal trials. An earlier study with a larger budget for both found a
 difference of 0.1 to 0.8%.
 
+### Simple rules are not a substitute for a solver
+
+Following the expected growth of the signal, with or without a cap from the number of
+trials, does not weigh the cost of a branching stage against the signal lost there.
+Holding the number of nodes constant is the best of the three rules on the production
+and chained patterns, and still costs about twice as much as `descent` on the former
+at equal Pd. Where the branching comes in bursts, all three cost 3 to 43 times as much
+([benchmark](benchmarks.md#solvers)).
+
 ### Paired comparisons need the genealogy
 
 Noise trials that descend from the same ancestor are correlated. The variance of

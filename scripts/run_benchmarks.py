@@ -47,7 +47,8 @@ from dts import arena, branching, ep_wallclock, morphologies
 MIN_PD = 0.10
 SEED0 = 7139
 EVAL_SEED = 0xBE7C0000
-FAST_SOLVERS = ("descent", "descent_free", "determine", "dp1d", "markov")
+HEURISTICS = ("bound", "trials", "constant_load")
+FAST_SOLVERS = ("descent", "descent_free", "dp1d", "markov", "determine", *HEURISTICS)
 GRID_SOLVERS = ("shared", "robust", "improved", "improved_cal")
 SOLVERS = (*FAST_SOLVERS, *GRID_SOLVERS, "legacy")
 SCORERS = (

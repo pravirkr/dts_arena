@@ -7,7 +7,7 @@ from pathlib import Path
 import dts
 import numpy as np
 import pytest
-from dts import arena, branching, ep_wallclock, markov, morphologies
+from dts import arena, branching, ep_wallclock, heuristics, markov, morphologies
 
 
 def test_catalog_and_synthetic_branching():
@@ -433,3 +433,39 @@ def test_dp1d_transfer_and_free_terminal_stage():
     one = dts.solve_dp1d(_engine([3.0], score_mode="gaussian_1d", w_terminal=0.0))
     assert one["claimed_pd"] == 1.0
     assert np.isfinite(one["thresholds"]).all()
+
+
+def test_heuristic_schemes():
+    # One known template: the bound is a random walk that must stay positive
+    two = _engine([2.0, 2.0], score_mode="gaussian_1d", snr_final=8.0)
+    res = heuristics.solve_heuristic(two, "bound", n_h1=1 << 17)
+    exact = 0.25 + np.arcsin(np.sqrt(2.0 / 3.0)) / (2.0 * np.pi)
+    assert res["claimed_pd"] == pytest.approx(exact, abs=0.006)
+
+    bp = np.array([1.0, 3.0, 2.0, 1.0, 4.0, 2.0, 1.0, 3.0], dtype=np.float32)
+    eng = _engine(bp, nbins=32, snr_final=4.0, min_pd=0.8)
+    bound = heuristics.bound_scheme(8, 6.0)
+    trials = heuristics.trials_scheme(bp, 6.0)
+    assert bound[-1] == pytest.approx(6.0)
+    assert trials[0] == heuristics.OPEN  # one node: nothing to cut
+    assert trials[1] == pytest.approx(0.4307, abs=1e-3)  # normal quantile 2/3
+    assert np.all(trials <= bound)
+
+    # Constant load: survival 1 / B after the open stages, on fresh noise too
+    res = heuristics.solve_heuristic(eng, "constant_load")
+    n_open = int(res["diagnostics"]["open_stages"])
+    assert res["claimed_pd"] >= 0.8 - 0.01
+    rate = np.asarray(eng.simulate_h0_genealogy(res["thresholds"], 65536, 5)["pass_rate"])
+    assert np.all(rate[:n_open] == 1.0)
+    np.testing.assert_allclose(rate[n_open:], 1.0 / bp[n_open:], rtol=0.06)
+    # It opens no more stages than it needs
+    assert n_open > 0
+    before = max((s + 1 for s in range(n_open - 1) if bp[s] > 1.0), default=0)
+    fewer = heuristics.constant_load_scheme(eng, before, 8192, 7)
+    h1 = eng.simulate_h1_scores(32768, 8)
+    assert np.mean(np.all(h1 > fewer[:, None], axis=0)) < 0.8 + 0.01
+
+    with pytest.raises(ValueError, match="sqrt"):
+        heuristics.solve_heuristic(_engine(bp, score_mode="cw_2f"), "bound")
+    with pytest.raises(ValueError, match="Unknown"):
+        heuristics.solve_heuristic(eng, "nope")
