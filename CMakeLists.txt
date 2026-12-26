@@ -214,6 +214,8 @@ if(DTS_BUILD_TESTS)
     include(Catch)
     catch_discover_tests(dts_tests)
   else()
-    message(STATUS "Catch2 v3 not found; skipping C++ tests.")
+    message(FATAL_ERROR
+      "Catch2 v3 not found, but DTS_BUILD_TESTS is ON. Install Catch2 v3 and add its prefix to "
+      "CMAKE_PREFIX_PATH, or pass -DDTS_BUILD_TESTS=OFF to build without the C++ tests.")
   endif()
 endif()

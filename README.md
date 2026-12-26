@@ -21,6 +21,15 @@ Standalone **CPU + CUDA** C++20/Python benchmark arena for Dynamic Threshold Sch
 - **Universal Fresh-Bank Evaluator & EP Wall-Clock Model:**
   - Solver-agnostic `FreshBankEvaluator` (`2^19` H0 / `2^18` H1), 7-morphology `Call7` / binder / `maxL/L0`, `dts.ep_wallclock` (measured GPU `ns/leaf` + CPU SIMD boxcar share), frozen 25-pattern `data/branching_catalog.json`, and `dts.branching` synthetic generators.
 
+## Prerequisites
+
+- CMake 3.25 or newer, Ninja and a C++20 compiler. OpenMP is optional.
+- Python 3.11 or newer with `pybind11`, `numpy` and `matplotlib`, plus `pytest` and `pytest-xdist` for the Python tests.
+- Catch2 v3 for the C++ tests. CMake stops if it is missing; `-DDTS_BUILD_TESTS=OFF` builds without them.
+- For the GPU backend, a CUDA toolkit with `nvcc`, cuRAND and Thrust (tested with 12.4). Without `nvcc` the build is CPU-only.
+
+If Catch2 is not in a standard location, pass its prefix: `cmake --preset release -DCMAKE_PREFIX_PATH=/path/to/catch2`.
+
 ## Build & Test (Mac CPU)
 
 ```bash
