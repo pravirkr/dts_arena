@@ -26,7 +26,6 @@ enum class ScoreMode : uint8_t {
     kBoxcarWlseOup4, ///< Width-marginalised LSE with OU-precision-4 prior
     kBoxcarWlseUsh6, ///< Width-marginalised LSE with inverse-6th-power prior
     kGaussian1D,     ///< Exact 1D Gaussian random walk (matches dp1d optimum)
-    kCw2F,           ///< Additive CW 2F noncentral chi^2_4 (standardized)
 };
 
 inline bool is_wlse_mode(ScoreMode m) noexcept {
@@ -54,9 +53,6 @@ inline ScoreMode score_mode_from_string(std::string_view s) {
     if (s == "gaussian_1d" || s == "1d") {
         return ScoreMode::kGaussian1D;
     }
-    if (s == "cw_2f" || s == "cw2f" || s == "chi2_4") {
-        return ScoreMode::kCw2F;
-    }
     throw std::invalid_argument(std::string("Unknown score_mode: ").append(s));
 }
 
@@ -72,8 +68,6 @@ inline std::string score_mode_to_string(ScoreMode m) {
         return "boxcar_wlse_ush6";
     case ScoreMode::kGaussian1D:
         return "gaussian_1d";
-    case ScoreMode::kCw2F:
-        return "cw_2f";
     }
     return "unknown";
 }

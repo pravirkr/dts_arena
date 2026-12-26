@@ -112,8 +112,6 @@ def solve_heuristic(
     with C and Pd measured on fresh trials of the engine."""
     t0 = time.perf_counter()
     prob = engine.problem
-    if prob.score_mode == "cw_2f":
-        raise ValueError("The heuristic schemes assume an S/N that grows as sqrt(time)")
     diagnostics: dict[str, float] = {}
     if name == "bound":
         gamma = bound_scheme(engine.nstages(), float(prob.snr_final))

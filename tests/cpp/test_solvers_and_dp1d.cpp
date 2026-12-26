@@ -105,13 +105,13 @@ TEST_CASE("All solvers (descent, shared, robust, improved, legacy, determine) ru
     REQUIRE(r_det.thresholds.size() == 7);
 }
 
-TEST_CASE("descent works on CW 2F and free Pd policy", "[solvers][cw2f]") {
+TEST_CASE("descent works on Gaussian1D and free Pd policy", "[solvers][free]") {
     dts::ThresholdProblem prob;
     prob.branching_pattern = {2.0F, 2.0F, 2.0F, 2.0F, 1.5F, 1.5F};
     prob.snr_final         = 7.5F;
     prob.min_pd            = 0.15F;
     prob.pd_policy         = dts::PdPolicy::kFree;
-    prob.score_mode        = dts::ScoreMode::kCw2F;
+    prob.score_mode        = dts::ScoreMode::kGaussian1D;
     prob.seed              = 4242ULL;
 
     auto bank = dts::make_bank_cpu(prob, {.exec = dts::Exec::kCpu, .nthreads = 2});

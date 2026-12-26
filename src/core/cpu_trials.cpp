@@ -60,14 +60,6 @@ void CpuTrials::add_segment(rng::PCG32& gen,
                             float bias,
                             std::span<float> noise,
                             float* out) const noexcept {
-    if (m_mode == ScoreMode::kCw2F) {
-        std::array<float, 4> z{};
-        rng::NormalSampler::generate(gen, z, 0.0F, 1.0F);
-        z[0] += bias;
-        out[0] = (in != nullptr ? in[0] : 0.0F) + (z[0] * z[0]) +
-                 (z[1] * z[1]) + (z[2] * z[2]) + (z[3] * z[3]);
-        return;
-    }
     const SizeType n = m_nbins;
     float* white     = noise.data();
     rng::NormalSampler::generate(gen, noise.first(n), 0.0F, 1.0F);
@@ -121,15 +113,6 @@ void CpuTrials::score_stage(std::span<const float> folds,
         const float inv_sd = 1.0F / sd;
         for (SizeType i = 0; i < nprofiles; ++i) {
             scores[i] = folds[i] * inv_sd;
-        }
-        break;
-    }
-    case ScoreMode::kCw2F: {
-        // Standardized 2F: (sum_2F - 4 nseg) / sqrt(8 nseg)
-        const float mean   = 4.0F * nseg;
-        const float inv_sd = 1.0F / std::sqrt(8.0F * nseg);
-        for (SizeType i = 0; i < nprofiles; ++i) {
-            scores[i] = (folds[i] - mean) * inv_sd;
         }
         break;
     }

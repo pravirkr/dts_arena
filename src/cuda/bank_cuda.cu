@@ -53,11 +53,10 @@ struct PositiveFloat {
     }
 };
 
-// The folds before the first stage: one segment (@p chi2: of 2F).
+// The folds before the first stage: one segment.
 __global__ void init_folds_eval_kernel(float* __restrict__ out_folds,
                                        TrialSimParams p,
-                                       TrialBlock trials,
-                                       bool chi2) {
+                                       TrialBlock trials) {
     const uint32_t row = (blockIdx.x * blockDim.x) + threadIdx.x;
     if (row >= trials.rows()) {
         return;
@@ -69,11 +68,6 @@ __global__ void init_folds_eval_kernel(float* __restrict__ out_folds,
                          p.use_philox != 0U);
     auto* out4 = reinterpret_cast<float4*>(
         out_folds + (static_cast<uint64_t>(row) * p.nbins_padded));
-    if (chi2) {
-        out4[0] =
-            make_float4(chi2_segment(rng.next4(), scale), 0.0F, 0.0F, 0.0F);
-        return;
-    }
     const auto* prof4 = reinterpret_cast<const float4*>(p.profile);
     for (uint32_t j = 0; j < p.nbins_padded / 4U; ++j) {
         const float4 noise = rng.next4();
@@ -978,7 +972,7 @@ private:
             return;
         }
         init_folds_eval_kernel<<<grid_of(trials.rows()), kBlock, 0, stream>>>(
-            folds, params, trials, m_prob.score_mode == ScoreMode::kCw2F);
+            folds, params, trials);
         check_last_cuda_error("init_folds_eval_kernel");
     }
 

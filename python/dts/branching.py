@@ -105,20 +105,6 @@ def heavy_tail(
     return np.exp(log_b).astype(np.float32)
 
 
-def cw_89_stage(total_log10_templates: float = 9.0) -> np.ndarray:
-    """89-stage semi-coherent CW-like branching profile (front-loaded geometric
-    splits mimicking Einstein@Home / pruningCW 89-segment searches)."""
-    nstages = 89
-    b = np.ones(nstages, dtype=np.float64)
-    # Typical semi-coherent CW refinement: strong early frequency/spindown
-    # splits transitioning to ~1.15-1.30 per segment in the middle and tapering.
-    s = np.arange(nstages, dtype=np.float64)
-    weights = np.exp(-s / 28.0) + 0.12
-    weights /= weights.sum()
-    b = np.exp(weights * (total_log10_templates * np.log(10.0)))
-    return b.astype(np.float32)
-
-
 def dts_report_10_tree_suite() -> dict[str, dict[str, Any]]:
     """Exact 10-tree synthetic suite."""
     b127 = early_burst(127, 9.0, 8)

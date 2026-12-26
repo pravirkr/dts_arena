@@ -54,7 +54,6 @@ score mode, optional red noise and the seed.
 | `boxcar_wlse_oup4` | the maximum over phase per width, then a weighted log-sum-exp over widths |
 | `boxcar_wlse_ush6` | the same with another width prior |
 | `gaussian_1d` | one Gaussian random walk, a single known template |
-| `cw_2f` | sum of 2F values, each noncentral χ² with 4 degrees of freedom, standardised |
 
 The width-marginalised score (WLSE) keeps the boxcar scan and replaces only the
 last reduction. With M_w the best S/N of width w and M_max the best of all,
@@ -140,7 +139,7 @@ Baselines without an optimiser, in `dts.heuristics`.
 
 `bound` and `trials` do not know the target Pd and take the one they get. All three
 are compared with the solvers after the common shift to `min_pd`, like every other
-schedule. They do not apply to `cw_2f`, whose S/N does not grow as the root of time.
+schedule.
 
 ### `descent`
 
@@ -227,7 +226,7 @@ without a kernel measurement get no prediction.
 
 ## Branching patterns
 
-Three layers of patterns are available:
+Two layers of patterns are available:
 
 1. **Catalog.** `data/branching_catalog.json` holds 25 frozen patterns exported
    from loki: a 127-stage production pattern and its prefixes, short trees of 4 to
@@ -237,8 +236,6 @@ Three layers of patterns are available:
 2. **Synthetic.** `dts.branching` generates trees that stress a solver:
    `early_burst` and `late_burst` (large splits at the start or in the last
    quarter), `reversed_burst`, `heavy_tail`, `uniform_geometric` and `all_ones`.
-3. **Other domains.** `cw_89_stage` imitates a semi-coherent continuous-wave
-   search with 89 stages.
 
 ## Transfer to loki
 

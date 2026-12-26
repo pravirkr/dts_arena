@@ -39,30 +39,28 @@ approximation.
 ### Forward grid searches fail for a structural reason
 
 A cell (stage, threshold, Pd bin) does not record the score distribution of its
-survivors, so keeping the best path per cell is not a valid dynamic programme. A
-larger simulation removes the bias of Pd and leaves this defect. With 16 times
-more trials per cell, the Pd of the `improved` search became unbiased, yet its
-schedule on a 127-stage pattern went from 1.50 to 1.87 times the cost of the
-descent.
+survivors, so keeping the best path per cell is not a valid dynamic programme.
+Larger trial counts remove the bias of Pd, as in `shared` and `robust`, without
+fixing the lost survivor state: in the [benchmark](benchmarks.md#solvers),
+unbiased grid searches still cost 25–49% more than `descent` on `prod_127`.
 
 The placement of the Pd bins matters as well. A search that reports the first bin
 edge at or above the target adds an accidental margin. For geometric bins from
 0.05 to 1 the edge lies 7.8% above 0.1 with 40 bins, 3.0% with 30 and 0.35% with
-44. A comparison of pass rates between bin counts measures this margin, not the
-quality of the search. The [CW table](benchmarks.md#continuous-waves-2f)
-separates the two.
+44, so a comparison of pass rates across bin counts can measure bin placement
+rather than solver quality.
 
 ### The coupled Markov fixed point is a yardstick
 
 At an optimum every threshold satisfies λ f¹ P = N f⁰ V: the price of a lost
 signal equals the later cost of the noise that passes. Solving this condition for
-all stages at once, with the score treated as a Markov chain, gives good
-schedules and no production solver:
+all stages at once, with the score treated as a Markov chain (`dts.markov`), gives
+a useful yardstick rather than a production solver:
 
-- on a fine grid of 1500 scores per stage, the transition kernels of a 127-stage
-  pattern take 2.3 GB;
-- the approximation misprices single blocks of thresholds by -20% to +18%
-  against an exact count on a noise genealogy;
+- the score of a template-bank maximum is not Markov, so transition kernels fit
+  to one-stage scores approximate the true noise genealogy;
+- estimating the chains and iterating the fixed point takes 4.4–5.2 s on GPU for
+  `prod_127`, against 0.3–1.4 s for `descent`;
 - the fixed point is not unique, and sparse tail density in the 64-bin
   implementation can trigger spurious crossings (3 of 112 long-pattern solves
   in the recorded [benchmark](benchmarks.md#solvers) diverged by 1.4× to 3,456×;
@@ -72,7 +70,6 @@ schedules and no production solver:
 It does show what is left to gain. In the recorded benchmark it is cheaper than
 `descent` at equal Pd in 101 of 112 long-pattern solves (median 2.3% over all
 112, 2.4% over the 109 that converged), with the same number of signal trials.
-An earlier study with a larger budget for both found a difference of 0.1 to 0.8%.
 
 ### Simple rules are not a substitute for a solver
 

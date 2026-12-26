@@ -32,8 +32,7 @@ public:
     }
 
     /// out = in + noise of @p gen + @p bias * @p profile; @p in may be null
-    /// (the first segment). @p noise holds noise_size() floats. The cw_2f mode
-    /// adds the 2F of one segment with noncentrality bias^2.
+    /// (the first segment). @p noise holds noise_size() floats.
     void add_segment(rng::PCG32& gen,
                      const float* in,
                      std::span<const float> profile,

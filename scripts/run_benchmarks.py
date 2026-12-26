@@ -3,7 +3,7 @@
 
   A  every solver on production, short, chained and adversarial trees
   B  score modes on seven pulse shapes (CUDA descent, prod_127)
-  C  gaussian_1d against its exact optimum, and the additive CW 2F statistic
+  C  gaussian_1d against its exact optimum
   D  scripts/verify_against_loki.py on the CPU and on CUDA
 
 Every schedule is graded on fresh trials, at its own Pd and again after a common
@@ -59,13 +59,6 @@ SCORERS = (
     "tuned-0.78",
     "boxcar_wlse_ush6",
 )
-# CW arms: (label, requested trials, probability bins) of the grid DP.
-CW_GRID = (
-    ("improved 1024/30", 1024, 30),
-    ("improved 4096/40", 4096, 40),
-    ("improved 4096/44", 4096, 44),
-    ("improved 16384/40", 16384, 40),
-)
 
 
 @dataclass(frozen=True)
@@ -110,7 +103,6 @@ def tree(name: str) -> np.ndarray:
     synthetic: dict[str, Callable[[], np.ndarray]] = {
         "early_burst_127": branching.early_burst,
         "late_burst_127": branching.late_burst,
-        "cw_89_stage": branching.cw_89_stage,
     }
     return synthetic[name]() if name in synthetic else branching.get_pattern(name)
 
@@ -206,22 +198,6 @@ def run_solver(p: dict[str, Any], seeds: list[int], mode: Mode) -> Iterable[dict
         yield grade(judge, res, seed, mode)
 
 
-def run_cw(p: dict[str, Any], seeds: list[int], mode: Mode) -> Iterable[dict[str, Any]]:
-    """Suite C, the additive CW 2F statistic."""
-    at = ("cw_89_stage", 64, p["snr_final"])
-    judge = make_engine(*at, judge_exec(), arm="cw_2f")
-    for seed in seeds:
-        eng = make_engine(*at, "cpu", 1, arm="cw_2f", seed=seed)
-        if p["solver"].startswith("improved"):
-            cfg = dts.GridConfig()
-            cfg.ntrials = p["ntrials"]
-            cfg.nprobs = p["nprobs"]
-            res = dts.solve_improved(eng, cfg, False)
-        else:
-            res = solve(p["solver"], eng, 1, False)
-        yield grade(judge, res, seed, mode)
-
-
 def run_scorers(p: dict[str, Any], seeds: list[int], mode: Mode) -> Iterable[dict[str, Any]]:
     """Suite B: all score modes in one regime, relative to boxcar_glrt.
 
@@ -306,7 +282,7 @@ def run_scorers(p: dict[str, Any], seeds: list[int], mode: Mode) -> Iterable[dic
             yield row
 
 
-KINDS = {"solver": run_solver, "cw": run_cw, "scorers": run_scorers}
+KINDS = {"solver": run_solver, "scorers": run_scorers}
 
 
 def job_main(job: Job, mode: Mode, path: Path, stamp: str, cores: list[int]) -> None:
@@ -414,10 +390,9 @@ def suite_c(mode: Mode) -> list[Job]:
     seeds = [SEED0 + i for i in range(mode.seeds)]
     points = [("prod_127", 10.0), ("prod_127", 7.5), ("issue15_seg32", 8.1)]
     points += [(f"{k}_burst_127", snr) for k in ("early", "late") for snr in (6.0, 10.0)]
-    snrs = (10.0, 7.5)
     if mode.name == "quick":
-        points, snrs = [("late_burst_127", 6.0)], (10.0,)
-    jobs = [
+        points = [("late_burst_127", 6.0)]
+    return [
         Job(
             "solver",
             {
@@ -438,15 +413,6 @@ def suite_c(mode: Mode) -> list[Job]:
         for pattern, snr in points
         for solver in ("descent", "dp1d")
     ]
-    grid = CW_GRID[:2] if mode.name == "quick" else CW_GRID
-    for snr in snrs:
-        for label, nt, nprobs in grid:
-            p = {"suite": "C", "snr_final": snr, "solver": label, "ntrials": nt, "nprobs": nprobs}
-            jobs += [Job("cw", p, [s], "pool", 2.0, 0.006 * nt) for s in seeds]
-        for solver in ("shared", "descent"):
-            p = {"suite": "C", "snr_final": snr, "solver": solver}
-            jobs += [Job("cw", p, [s], "pool", 2.0, 20.0) for s in seeds]
-    return jobs
 
 
 # ---------------------------------------------------------------------------
@@ -688,15 +654,9 @@ def summarize_b(done: list[tuple[Job, dict[str, Any]]], mode: Mode) -> dict[str,
 
 def summarize_c(done: list[tuple[Job, dict[str, Any]]]) -> dict[str, Any]:
     scalar: dict[tuple[str, float], dict[str, list[dict[str, Any]]]] = {}
-    cw: dict[float, dict[str, list[dict[str, Any]]]] = {}
-    ms: dict[tuple[float, str], list[float]] = {}
     for job, data in done:
         p = job.params
-        group = (
-            scalar.setdefault((p["pattern"], p["snr_final"]), {})
-            if job.kind == "solver"
-            else cw.setdefault(p["snr_final"], {})
-        )
+        group = scalar.setdefault((p["pattern"], p["snr_final"]), {})
         group.setdefault(p["solver"], []).extend(data["rows"])
     g_rows = []
     for (pattern, snr), arms in scalar.items():
@@ -714,22 +674,7 @@ def summarize_c(done: list[tuple[Job, dict[str, Any]]]) -> dict[str, Any]:
         ratio = [r["eq_c"] / paired[r["seed"]] for r in arms["descent"]]
         row |= {"paired_ratio": gmean(ratio), "paired_ratio_se": rel_se(ratio)}
         g_rows.append(row)
-    cw_rows = []
-    for snr, arms in cw.items():
-        ref = {r["seed"]: r for r in arms.get("descent", [])}
-        for solver, rows in arms.items():
-            ms[snr, solver] = [r["solve_ms"] for r in rows]
-            nprobs = next((n for label, _, n in CW_GRID if label == solver), None)
-            edge = None
-            if nprobs is not None:
-                probs = np.geomspace(dts.GridConfig().prob_min, 1.0, nprobs)
-                edge = float(probs[probs >= MIN_PD - 1e-9][0] / MIN_PD - 1.0)
-            cw_rows.append(
-                {"snr_final": snr, "solver": solver}
-                | grade_columns(rows, ref)
-                | {"bin_edge_margin": edge, "cpu1_ms": float(np.median(ms[snr, solver]))}
-            )
-    return {"gaussian_1d": g_rows, "cw_2f": cw_rows}
+    return {"gaussian_1d": g_rows}
 
 
 # ---------------------------------------------------------------------------
@@ -949,28 +894,6 @@ def make_tables(s: dict[str, Any]) -> dict[str, str]:
                     f"{r['descent_pd_min']:.3f}–{r['descent_pd_max']:.3f}",
                 ]
                 for r in suites["C"]["gaussian_1d"]
-            ],
-        )
-        t["C-cw"] = table(
-            ["S/N", "Solver", "Bin edge above 0.1", "Real C", "Real Pd", "Pd bias"]
-            + ["Misses", "C/C_descent", "CPU ms (1 thread)"],
-            [
-                [
-                    num(r["snr_final"], ".1f"),
-                    f"`{r['solver']}`",
-                    "–" if r["bin_edge_margin"] is None else f"{100 * r['bin_edge_margin']:+.2f}%",
-                    big(r["real_c"]),
-                    f"{r['real_pd_min']:.3f}–{r['real_pd_max']:.3f}",
-                    pct(r["pd_bias"]),
-                    f"{r['misses']}/{r['nseeds']}",
-                    pm(
-                        r["c_over_descent"],
-                        r["c_over_descent_se"],
-                        is_ref=(r["solver"] == "descent"),
-                    ),
-                    msec(r["cpu1_ms"]),
-                ]
-                for r in suites["C"]["cw_2f"]
             ],
         )
     if "D" in suites:

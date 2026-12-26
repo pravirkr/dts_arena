@@ -76,9 +76,7 @@ struct SignalModel {
 };
 SignalModel make_signal_model(const ThresholdProblem& problem);
 
-/// The one-bin model of the scalar score modes. gaussian_1d: the segments'
-/// mean. cw_2f: the root of their noncentrality, snr_final sqrt(8 / (M + 1)),
-/// so that the standardized final score has mean snr_final.
+/// The one-bin model of gaussian_1d: per-segment signal drift snr_final / sqrt(M + 1).
 SignalModel make_scalar_model(const ThresholdProblem& problem);
 
 /// Per-segment amplitude of @p profile at which the noise-free score of all

@@ -9,7 +9,7 @@
  *     in registers;
  *   - GenericScorer<MAX_BINS, kWlse, kSfuExp>: any nbins <= MAX_BINS and
  *     pulsar score; a whole warp per trial from 128 bins on;
- *   - ScalarScorer<kChi2>: the one-bin modes gaussian_1d and cw_2f.
+ *   - ScalarScorer: the one-bin mode gaussian_1d.
  * They are compiled in scorers_{reg,generic}.cu; the engine reaches them only
  * through ScorerLaunch.
  */
@@ -561,14 +561,8 @@ struct GenericScorer {
     }
 };
 
-// The 2F of one segment with noncentrality bias^2.
-__device__ __forceinline__ float chi2_segment(const float4& z, float bias) {
-    const float x = z.x + bias;
-    return (x * x) + (z.y * z.y) + (z.z * z.z) + (z.w * z.w);
-}
-
-/// gaussian_1d (kChi2 = false) and cw_2f: bin 0 of a 4-float row.
-template <bool kChi2> struct ScalarScorer {
+/// gaussian_1d: bin 0 of a 4-float row.
+struct ScalarScorer {
     static constexpr bool kHasWarpRun = false;
 
     __device__ __forceinline__ static float
@@ -578,17 +572,9 @@ template <bool kChi2> struct ScalarScorer {
         const TrialKey& key,
         const TrialSimParams& p) {
         const float4 z = key.stream(p).next4();
-        float x        = in_row[0];
-        float score    = 0.0F;
-        if constexpr (kChi2) {
-            x += chi2_segment(z, branch_scale);
-            score = (x - (4.0F * p.nseg)) * __frsqrt_rn(8.0F * p.nseg);
-        } else {
-            x += z.x + branch_scale;
-            score = x * __frsqrt_rn(p.nseg);
-        }
-        out_row[0] = x;
-        return score;
+        const float x  = in_row[0] + z.x + branch_scale;
+        out_row[0]     = x;
+        return x * __frsqrt_rn(p.nseg);
     }
 };
 
@@ -602,10 +588,7 @@ void dispatch_scorer(ScoreMode mode,
                      bool wlse_sfu_exp,
                      F&& f) {
     if (mode == ScoreMode::kGaussian1D) {
-        return f.template operator()<ScalarScorer<false>>();
-    }
-    if (mode == ScoreMode::kCw2F) {
-        return f.template operator()<ScalarScorer<true>>();
+        return f.template operator()<ScalarScorer>();
     }
     // The smallest GenericScorer that holds the padded fold.
     const auto generic = [&]<bool kWlse, bool kSfu>() {
@@ -878,8 +861,7 @@ extern template struct ScorerLaunch<RegScorer<128, 16>>;
 extern template struct ScorerLaunch<RegScorer<128, 32>>;
 extern template struct ScorerLaunch<RegScorer<128, 64>>;
 
-extern template struct ScorerLaunch<ScalarScorer<false>>;
-extern template struct ScorerLaunch<ScalarScorer<true>>;
+extern template struct ScorerLaunch<ScalarScorer>;
 
 extern template struct ScorerLaunch<GenericScorer<32>>;
 extern template struct ScorerLaunch<GenericScorer<64>>;

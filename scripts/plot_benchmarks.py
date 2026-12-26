@@ -563,7 +563,7 @@ def plot_scorers_wlse(summary: dict[str, Any], outdir: Path) -> Path:
 
 
 def plot_domains_and_parity(summary: dict[str, Any], outdir: Path) -> Path:
-    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.7))
+    fig, axes = plt.subplots(1, 2, figsize=(12.2, 4.7))
 
     # Panel (a): Gaussian 1D against exact optimum C*
     ax = axes[0]
@@ -593,65 +593,8 @@ def plot_domains_and_parity(summary: dict[str, Any], outdir: Path) -> Path:
     ax.set_title("(a) Gaussian 1D vs exact optimum")
     ax.legend(loc="upper right")
 
-    # Panel (b): CW 2F grid-DP vs descent (C/C_descent vs Pd bias)
+    # Panel (b): loki parity (Suite D: solve time ratio + C/Pd spread)
     ax = axes[1]
-    cw = summary["suites"]["C"]["cw_2f"]
-    cw_colors = {
-        "descent": PALETTE["descent"],
-        "shared": PALETTE["shared"],
-        "improved 1024/30": "#C44E52",
-        "improved 4096/40": "#D55E00",
-        "improved 4096/44": "#CC79A7",
-        "improved 16384/40": "#8C564B",
-    }
-    cw_offsets = {
-        "descent": (6, 6, "left"),
-        "shared": (6, 3, "left"),
-        "improved 16384/40": (6, -3, "left"),
-        "improved 4096/40": (6, -11, "left"),
-        "improved 4096/44": (6, 6, "left"),
-        "improved 1024/30": (-6, 7, "right"),
-    }
-    for snr, mk, fill in [(10.0, "o", True), (7.5, "s", False)]:
-        for r in [row for row in cw if row["snr_final"] == snr]:
-            col = cw_colors.get(r["solver"], "#444444")
-            bx = 100.0 * float(r["pd_bias"])
-            cy = float(r["c_over_descent"])
-            ax.scatter(
-                [bx],
-                [cy],
-                marker=mk,
-                s=58,
-                color=col if fill else "white",
-                edgecolor=col,
-                lw=1.5,
-                zorder=4,
-            )
-            if snr == 7.5:
-                lbl = r["solver"].replace("improved ", "imp ")
-                dx, dy, ha = cw_offsets.get(r["solver"], (5, 4, "left"))
-                ax.annotate(
-                    lbl,
-                    (bx, cy),
-                    xytext=(dx, dy),
-                    textcoords="offset points",
-                    ha=ha,
-                    fontsize=7.6,
-                    color=col,
-                )
-    ax.scatter([], [], marker="o", color="#444444", s=42, label="S/N 10 (filled)")
-    ax.scatter([], [], marker="s", color="white", edgecolor="#444444", lw=1.4, s=42, label="S/N 7.5 (open)")
-    ax.axhline(1.0, color=PALETTE["descent"], lw=1.0, ls="--", alpha=0.6)
-    ax.axvline(0.0, color="#444444", lw=0.9, ls=":")
-    ax.set_xlim(-2.0, 25.0)
-    ax.set_ylim(0.96, 1.52)
-    ax.set_xlabel("Pd bias: claimed / real − 1 (%)")
-    ax.set_ylabel("C / C_descent at equal Pd")
-    ax.set_title("(b) Continuous waves 2F (89 stages)")
-    ax.legend(loc="lower right")
-
-    # Panel (c): loki parity (Suite D: solve time ratio + C/Pd spread)
-    ax = axes[2]
     d_rows = [r for r in summary["suites"]["D"]["rows"] if r["check"] == "descent"]
     cases = [
         ("prod_127 glrt", "prod127\nglrt 64b"),
@@ -680,7 +623,7 @@ def plot_domains_and_parity(summary: dict[str, Any], outdir: Path) -> Path:
     ax.set_xticklabels([lbl for _, lbl in cases])
     ax.set_ylim(0.0, 2.25)
     ax.set_ylabel("Solve time: dts_arena / loki")
-    ax.set_title("(c) Parity with loki (solve speed & schedule match)")
+    ax.set_title("(b) Parity with loki (solve speed & schedule match)")
     ax.legend(loc="upper right")
 
     fig.tight_layout()

@@ -53,15 +53,11 @@ All arms run `descent` (`pin`, Pd 0.1) on `prod_127` across 14 white-noise regim
 
 Adding unwhitened power-law red noise (`α = 1` or `2`, panel d above) inflates `Call7` by 46–131× at `α = 1` and 1.7–4.5 × 10^5× at `α = 2`, while all score modes remain within a factor of 1.8 of each other. Whitening dominates scorer choice by orders of magnitude.
 
-## Other domains and parity with loki
+## Gaussian 1D and parity with loki
 
-![Gaussian 1D, continuous waves 2F, and loki parity](figures/domains_and_parity.png)
+![Gaussian 1D exact optimum and loki parity](figures/domains_and_parity.png)
 
 - **Gaussian 1D vs. exact optimum:** On the 1D random walk where `dp1d` computes the exact global optimum `C*`, `descent` sits within 0.6% on short and late-burst trees, 3.2% on `prod_127` at S/N 10, and 8.2% at S/N 7.5.
-
-### Continuous waves, 2F
-
-On the 89-stage additive `2F` search (`cw_89_stage`), raising `improved` from 1,024 to 16,384 trials cuts winner's-curse Pd bias from 14–21% down to ~2% at 21× the solve time, while still costing 3–16% more than `descent` at equal Pd (and `shared` costs 16–45% more). Moving the geometric probability grid from 40 to 44 bins shifts the bin edge above 0.1 from +7.8% down to +0.35%, increasing target misses from 5/8 to 7/8 at S/N 7.5.
 
 ### Parity with loki
 

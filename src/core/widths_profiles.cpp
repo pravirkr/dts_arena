@@ -233,10 +233,7 @@ SignalModel make_scalar_model(const ThresholdProblem& problem) {
     model.profile.assign(1, 1.0F);
     const auto nseg = static_cast<double>(problem.nstages() + 1);
     const auto snr  = static_cast<double>(problem.snr_final);
-    model.bias_snr  = static_cast<float>(
-        problem.score_mode == ScoreMode::kCw2F
-             ? std::sqrt(snr * std::sqrt(8.0 / nseg))
-             : snr / std::sqrt(nseg));
+    model.bias_snr  = static_cast<float>(snr / std::sqrt(nseg));
     return model;
 }
 

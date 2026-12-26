@@ -57,11 +57,10 @@ SCORE_ARMS: dict[str, ScoreArm] = {
     "oup4-0.78": ScoreArm("boxcar_wlse_oup4", tau_scale=0.78),
     "tuned-0.78": ScoreArm("boxcar_wlse_oup4", tau_scale=0.78, weights="C"),
     "gaussian_1d": ScoreArm("gaussian_1d"),
-    "cw_2f": ScoreArm("cw_2f"),
 }
 # Noise trials of every pinned cost.
 PIN_SEED = 0xA4E0A003
-_SCALAR_MODES = ("gaussian_1d", "cw_2f")
+_SCALAR_MODES = ("gaussian_1d",)
 
 
 def run_single_solver(
@@ -139,8 +138,6 @@ def run_single_solver(
 
 def _load_pattern(pattern_id: str, snr_final: float) -> tuple[np.ndarray, float]:
     """Branching pattern of an id, and the S/N the 10-tree suite fixes for it."""
-    if pattern_id == "cw_89":
-        return branching.cw_89_stage(), snr_final
     suite = branching.dts_report_10_tree_suite()
     if pattern_id in suite:
         return suite[pattern_id]["branching"], suite[pattern_id]["snr_final"]

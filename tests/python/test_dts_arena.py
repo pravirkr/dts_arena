@@ -24,7 +24,6 @@ def test_catalog_and_synthetic_branching():
 
     suite = branching.dts_report_10_tree_suite()
     assert len(suite) == 10
-    assert len(branching.cw_89_stage()) == 89
 
 
 def test_improved_reproduces_winners_curse_while_descent_is_calibrated():
@@ -377,7 +376,7 @@ def test_arena_compares_score_modes():
     # determine follows min_pd
     assert rows[1]["real_pd"] == pytest.approx(0.25, abs=0.08)
     with pytest.raises(ValueError, match="One-bin"):
-        arena.run_solver_comparison(score_modes=["boxcar_glrt", "cw_2f"])
+        arena.run_solver_comparison(score_modes=["boxcar_glrt", "gaussian_1d"])
 
 
 def test_double_profile_and_custom_shapes():
@@ -465,8 +464,6 @@ def test_heuristic_schemes():
     h1 = eng.simulate_h1_scores(32768, 8)
     assert np.mean(np.all(h1 > fewer[:, None], axis=0)) < 0.8 + 0.01
 
-    with pytest.raises(ValueError, match="sqrt"):
-        heuristics.solve_heuristic(_engine(bp, score_mode="cw_2f"), "bound")
     with pytest.raises(ValueError, match="Unknown"):
         heuristics.solve_heuristic(eng, "nope")
 
@@ -496,13 +493,8 @@ def test_markov_tail_support_and_boxcar_glrt():
         markov.solve_markov_yardstick(_engine(bp, pd_policy="free"))
 
 
-def test_cw_2f_red_noise_and_empty_h0_floor():
+def test_red_noise_and_empty_h0_floor():
     bp = np.array([2.0, 2.0, 1.5, 2.0, 1.5, 1.0], dtype=np.float32)
-    cw_eng = _engine(bp, score_mode="cw_2f", snr_final=9.0, min_pd=0.2)
-    cw_res = dts.solve_descent(cw_eng)
-    assert cw_res["delivery"] == "met"
-    assert cw_res["claimed_pd"] >= 0.18
-
     q = dts.calibrate_red_noise_q(32, 9, 1.0, 1.5)
     red_eng = _engine(bp, nbins=32, snr_final=9.0, min_pd=0.2, red_noise_q=q)
     red_res = dts.solve_descent(red_eng)

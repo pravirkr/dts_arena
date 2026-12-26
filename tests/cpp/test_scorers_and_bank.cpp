@@ -69,25 +69,22 @@ TEST_CASE("CPU BankEngine H0/H1 evaluation and PairedAuditAccumulator", "[bank]"
     REQUIRE(aud.v_hat == Approx(0.0).margin(1e-9));
 }
 
-TEST_CASE("Non-pulsar Gaussian1D and CW 2F bank modes produce calibrated S/N",
+TEST_CASE("Gaussian1D bank mode produces calibrated S/N",
           "[bank][domains]") {
-    for (dts::ScoreMode mode :
-         {dts::ScoreMode::kGaussian1D, dts::ScoreMode::kCw2F}) {
-        dts::ThresholdProblem prob;
-        prob.branching_pattern = {1.5F, 1.5F, 1.5F, 1.5F, 1.5F, 1.5F};
-        prob.snr_final         = 8.0F;
-        prob.score_mode        = mode;
+    dts::ThresholdProblem prob;
+    prob.branching_pattern = {1.5F, 1.5F, 1.5F, 1.5F, 1.5F, 1.5F};
+    prob.snr_final         = 8.0F;
+    prob.score_mode        = dts::ScoreMode::kGaussian1D;
 
-        auto bank     = dts::make_bank_cpu(prob);
-        const auto h1 = bank->simulate_h1_scores(4096, 999ULL);
-        const auto m  = prob.nstages();
-        double mean_last = 0.0;
-        for (dts::SizeType t = 0; t < 4096; ++t) {
-            mean_last += h1[((m - 1) * 4096) + t];
-        }
-        mean_last /= 4096.0;
-        REQUIRE(mean_last == Approx(8.0).margin(0.25));
+    auto bank     = dts::make_bank_cpu(prob);
+    const auto h1 = bank->simulate_h1_scores(4096, 999ULL);
+    const auto m  = prob.nstages();
+    double mean_last = 0.0;
+    for (dts::SizeType t = 0; t < 4096; ++t) {
+        mean_last += h1[((m - 1) * 4096) + t];
     }
+    mean_last /= 4096.0;
+    REQUIRE(mean_last == Approx(8.0).margin(0.25));
 }
 
 TEST_CASE("Double-boxcar score is the single one without a second peak",
