@@ -53,6 +53,7 @@ SCORE_ARMS: dict[str, ScoreArm] = {
     "double_boxcar_glrt": ScoreArm("double_boxcar_glrt"),
     "boxcar_wlse_oup4": ScoreArm("boxcar_wlse_oup4"),
     "boxcar_wlse_ush6": ScoreArm("boxcar_wlse_ush6"),
+    "oup4-0.78": ScoreArm("boxcar_wlse_oup4", tau_scale=0.78),
     "tuned-0.78": ScoreArm("boxcar_wlse_oup4", tau_scale=0.78, weights="C"),
     "gaussian_1d": ScoreArm("gaussian_1d"),
     "cw_2f": ScoreArm("cw_2f"),
@@ -120,6 +121,7 @@ def run_single_solver(
             engine,
             n_h1=8192 if quick else 32768,
             n_h0=4096 if quick else 16384,
+            seed=1000 * int(engine.problem.seed),  # apart: it uses seed + 0..13
         )
 
     raise ValueError(f"Unknown solver: {solver}")

@@ -14,6 +14,7 @@ loki is a reference only; dts_arena has no build or runtime dependency on it.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -32,6 +33,8 @@ SCORE_MODES = ("boxcar_glrt", "double_boxcar_glrt", "boxcar_wlse_oup4", "boxcar_
 SCORE_TOL = 2e-5
 # solve_ms may exceed loki's by this factor: the spread of repeated solves.
 SOLVE_MS_RATIO = 1.35
+# Rows of --json.
+RECORDS: list[dict[str, Any]] = []
 
 
 def make_engine(exec_mode: str, nthreads: int, cuda_rng: str = "keyed_lut", **kw: Any) -> Any:
@@ -123,6 +126,16 @@ def check_scores(loki: Any, exec_mode: str, nthreads: int) -> None:
                 )
                 assert diff < SCORE_TOL, f"simulated {mode} scores, nbins={nbins}: {diff:.2e}"
                 worst = max(worst, diff)
+        RECORDS.append(
+            {
+                "check": "scores",
+                "exec": exec_mode,
+                "nbins": nbins,
+                "max_diff_glrt": diff_glrt,
+                "max_diff_double": diff_double,
+                "max_diff_simulated": worst,
+            }
+        )
         print(
             f"  [PASS] (a) nb={nbins:4d}: widths equal, glrt {diff_glrt:.1e}, "
             f"double {diff_double:.1e}, simulated scores of 4 modes {worst:.1e}",
@@ -162,6 +175,21 @@ def check_evaluate(loki: Any, exec_mode: str, nthreads: int, ntrials: int) -> No
                 assert z_pd < 5.0, f"{label}: Pd {pd:.4f} vs {pd0:.4f} (z={z_pd:.1f})"
                 assert rel < 0.02 or z_c < 6.0, f"{label}: C {c:.2f} vs {c0:.2f} (z={z_c:.1f})"
                 assert rel < 0.08, f"{label}: C {c:.2f} vs {c0:.2f}"
+                RECORDS.append(
+                    {
+                        "check": "evaluate",
+                        "exec": exec_mode,
+                        "nbins": nbins,
+                        "snr_final": snr_final,
+                        "score_mode": mode,
+                        "c": c,
+                        "c_loki": c0,
+                        "z_c": z_c,
+                        "pd": pd,
+                        "pd_loki": pd0,
+                        "z_pd": z_pd,
+                    }
+                )
                 print(
                     f"  [PASS] (b) {label}: C {c:9.3f} vs {c0:9.3f} ({100 * rel:4.2f}%), "
                     f"Pd {pd:.4f} vs {pd0:.4f} (z={z_pd:.1f})",
@@ -194,16 +222,16 @@ def check_descent(loki: Any, exec_mode: str, nthreads: int) -> None:
         rngs = ("philox", "keyed_lut") if exec_mode == "cuda" else ("keyed_lut",)
         judge = make_engine(exec_mode, nthreads, branching_pattern=bp, **kw)
 
-        def grade(gamma: Any, judge: Any = judge, policy: str = policy) -> float:
+        def grade(gamma: Any, judge: Any = judge, policy: str = policy) -> tuple[float, ...]:
             gamma = np.asarray(gamma, dtype=np.float32)
             if policy == "pin":
                 gamma = judge.pin_to_target(gamma, 0.1, cal_trials=1 << 16, seed=4242)
             rep = judge.evaluate(gamma, n_h0=1 << 16, n_h1=1 << 16, seed=77777)
-            return float(rep["real_cost"])
+            return float(rep["real_cost"]), float(rep["real_c"]), float(rep["real_pd"])
 
         ref_ms, ref_cost, ref_thr = [], [], []
         ms: dict[str, list[float]] = {r: [] for r in rngs}
-        cost: dict[str, list[float]] = {r: [] for r in rngs}
+        cost: dict[str, list[tuple[float, ...]]] = {r: [] for r in rngs}
         thr: dict[str, list[np.ndarray]] = {r: [] for r in rngs}
         for seed in seeds:
             t0 = time.perf_counter()
@@ -236,11 +264,29 @@ def check_descent(loki: Any, exec_mode: str, nthreads: int) -> None:
                 cost[r].append(grade(res["thresholds"]))
         line = f"  [PASS] (c) {label:20s}: loki {np.median(ref_ms):6.0f} ms"
         for r in rngs:
-            quality = float(np.mean(cost[r]) / np.mean(ref_cost))
+            ours, ref = np.mean(cost[r], axis=0), np.mean(ref_cost, axis=0)
+            quality = float(ours[0] / ref[0])
             speed = float(np.median(ms[r]) / np.median(ref_ms))
             ratios.setdefault(r, []).append(speed)
             line += (
                 f" | {r}: {np.median(ms[r]):6.0f} ms ({speed:.2f}x), C/Pd ratio {quality:.3f}"
+            )
+            RECORDS.append(
+                {
+                    "check": "descent",
+                    "exec": exec_mode,
+                    "case": label,
+                    "rng": r,
+                    "nseeds": len(seeds),
+                    "c": float(ours[1]),
+                    "c_loki": float(ref[1]),
+                    "pd": float(ours[2]),
+                    "pd_loki": float(ref[2]),
+                    "cost_ratio": quality,
+                    "solve_ms": float(np.median(ms[r])),
+                    "solve_ms_loki": float(np.median(ref_ms)),
+                    "max_threshold_diff": max(map(max_diff, thr[r], ref_thr)),
+                }
             )
             tol = 0.05 if len(bp) > 64 else 0.02
             assert abs(quality - 1.0) < tol, f"{label} {r}: C/Pd ratio {quality:.3f}"
@@ -285,6 +331,7 @@ def main() -> None:
     parser.add_argument("--nthreads", type=int, default=4)
     parser.add_argument("--ntrials-eval", type=int, default=8192)
     parser.add_argument("--checks", nargs="+", choices=CHECKS, default=list(CHECKS))
+    parser.add_argument("--json", type=Path, help="Also write the compared numbers here.")
     args = parser.parse_args()
 
     loki = _loki.load(args.loki_root)
@@ -299,6 +346,10 @@ def main() -> None:
             check_evaluate(loki, exec_mode, args.nthreads, args.ntrials_eval)
         if "descent" in args.checks:
             check_descent(loki, exec_mode, args.nthreads)
+    if args.json is not None:
+        args.json.write_text(
+            json.dumps({"loki_commit": str(loki.git_commit)[:7], "rows": RECORDS}, indent=1)
+        )
     print("=== ALL VERIFICATION GATES PASSED ===")
 
 

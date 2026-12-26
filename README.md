@@ -2,6 +2,12 @@
 
 Standalone **CPU + CUDA** C++20/Python benchmark arena for Dynamic Threshold Scheme (DTS) research, kernel optimization, and cross-domain benchmarking. Zero build or runtime dependency on `loki`.
 
+## Documentation
+
+- [Methods](docs/methods.md): the problem, the solvers and yardsticks, the fresh-bank evaluator, the branching patterns and the transfer contract with `loki`.
+- [Benchmarks](docs/benchmarks.md): measured results of all solvers and score modes, and how to reproduce them.
+- [Findings](docs/findings.md): settled results, closed ideas and open directions.
+
 ## Features
 
 - **1:1 Arena-to-Loki Transfer Core:**
@@ -49,6 +55,16 @@ done
 
 # 3. Verify GPU parity against loki:
 python3 scripts/verify_against_loki.py --exec cuda --nthreads 4
+```
+
+## Benchmark Matrix
+
+Reproduces every table of [docs/benchmarks.md](docs/benchmarks.md). Needs a CUDA build, and a built `loki` for the parity suite:
+
+```bash
+python3 scripts/run_benchmarks.py --quick           # about a minute
+python3 scripts/run_benchmarks.py --full --dry-run  # estimates the run time
+python3 scripts/run_benchmarks.py --full
 ```
 
 ## Arena CLI
