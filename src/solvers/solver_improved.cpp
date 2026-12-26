@@ -15,13 +15,18 @@
 
 namespace dts {
 
-SolverResult solve_improved(const BankEngine& engine,
-                            const GridConfig& config,
-                            bool calibrate,
-                            const CalibrationConfig& cal_cfg) {
-    const auto t0 = std::chrono::steady_clock::now();
-    engine.reset_telemetry();
+namespace {
 
+struct ImprovedDpState {
+    std::vector<StageState> states;
+    std::vector<float> thresholds;
+    std::vector<float> probs;
+    std::vector<float> guess_path;
+    solvers::BeamBounds beam;
+};
+
+ImprovedDpState run_improved_dp(const BankEngine& engine,
+                                const GridConfig& config) {
     const auto& prob       = engine.problem();
     const SizeType nstages = engine.nstages();
     const SizeType nbins   = engine.nbins();
@@ -43,6 +48,7 @@ SolverResult solve_improved(const BankEngine& engine,
     const SizeType nprobs = probs.size();
     float snr_max         = prob.snr_final + 5.0F;
     solvers::BeamBounds beam;
+    std::vector<float> guess_path;
     if (config.guess == "pilot" || config.guess == "window") {
         const SizeType npilot =
             config.guess == "window" ? (SizeType{1} << 15U) : SizeType{4096};
@@ -59,14 +65,15 @@ SolverResult solve_improved(const BankEngine& engine,
         const auto st = solvers::compute_pilot_stats(
             h1_pilot, npilot, nstages, prob.branching_pattern,
             config.trials_start, config.prob_min);
-        beam = (config.guess == "window")
-                   ? st.window
-                   : solvers::centred_beam(st.guess, config.beam_width, snr_max);
+        guess_path = st.guess;
+        beam       = (config.guess == "window")
+                         ? st.window
+                         : solvers::centred_beam(st.guess, config.beam_width, snr_max);
     } else {
-        const auto guess = solvers::guess_scheme(
+        guess_path = solvers::guess_scheme(
             nstages, prob.snr_final, prob.branching_pattern,
             config.trials_start);
-        beam = solvers::centred_beam(guess, config.beam_width, snr_max);
+        beam = solvers::centred_beam(guess_path, config.beam_width, snr_max);
     }
     const auto thresholds =
         solvers::compute_thresholds(0.1F, snr_max, config.nthresholds);
@@ -245,6 +252,32 @@ SolverResult solve_improved(const BankEngine& engine,
         cur_f.swap(nxt_f);
     }
 
+    return ImprovedDpState{std::move(states), std::move(thresholds),
+                           std::move(probs), std::move(guess_path),
+                           std::move(beam)};
+}
+
+} // namespace
+
+SolverResult solve_improved(const BankEngine& engine,
+                            const GridConfig& config,
+                            bool calibrate,
+                            const CalibrationConfig& cal_cfg) {
+    const auto t0 = std::chrono::steady_clock::now();
+    engine.reset_telemetry();
+
+    const auto& prob       = engine.problem();
+    const SizeType nstages = engine.nstages();
+    const double w_term    = static_cast<double>(prob.w_terminal);
+
+    const auto dp          = run_improved_dp(engine, config);
+    const auto& states     = dp.states;
+    const auto& thresholds = dp.thresholds;
+    const auto& probs      = dp.probs;
+    const SizeType nthr    = thresholds.size();
+    const SizeType nprobs  = probs.size();
+    const SizeType plane   = nthr * nprobs;
+
     SolverResult out;
     out.solver_name = calibrate ? "improved_calibrated" : "improved";
 
@@ -314,6 +347,84 @@ SolverResult solve_improved(const BankEngine& engine,
     out.telemetry.solve_ms =
         std::chrono::duration<double, std::milli>(t1 - t0).count();
     return out;
+}
+
+GridTrace trace_improved(const BankEngine& engine,
+                         const GridConfig& config,
+                         float min_prob) {
+    const auto t0 = std::chrono::steady_clock::now();
+    engine.reset_telemetry();
+
+    const auto& prob       = engine.problem();
+    const SizeType nstages = engine.nstages();
+    const double w_term    = static_cast<double>(prob.w_terminal);
+
+    auto dp               = run_improved_dp(engine, config);
+    const SizeType nthr   = dp.thresholds.size();
+    const SizeType nprobs = dp.probs.size();
+    const SizeType plane  = nthr * nprobs;
+    const SizeType base   = (nstages - 1) * plane;
+
+    GridTrace trace;
+    trace.thresholds_grid = dp.thresholds;
+    trace.probs_grid      = dp.probs;
+    trace.guess_path      = std::move(dp.guess_path);
+    trace.beam_lo         = std::move(dp.beam.lo);
+    trace.beam_hi         = std::move(dp.beam.hi);
+
+    std::vector<SizeType> best_idx(
+        nprobs, std::numeric_limits<SizeType>::max());
+    std::vector<double> best_cost(
+        nprobs, std::numeric_limits<double>::max());
+
+    for (SizeType ith = 0; ith < nthr; ++ith) {
+        for (SizeType ip = 0; ip < nprobs; ++ip) {
+            const SizeType cell = (ith * nprobs) + ip;
+            const auto& term    = dp.states[base + cell];
+            if (term.is_empty || term.success_h1_cumul < min_prob) {
+                continue;
+            }
+            const auto st_vec = solvers::backtrack_states(
+                dp.states, dp.thresholds, dp.probs, nstages, nthr, nprobs,
+                cell);
+            if (st_vec.size() != nstages) {
+                continue;
+            }
+            GridTracePath p;
+            p.thresholds.resize(nstages);
+            p.stage_n.resize(nstages);
+            p.stage_pd.resize(nstages);
+            for (SizeType s = 0; s < nstages; ++s) {
+                p.thresholds[s] = st_vec[s].threshold;
+                p.stage_n[s]    = static_cast<double>(st_vec[s].complexity);
+                p.stage_pd[s] =
+                    static_cast<double>(st_vec[s].success_h1_cumul);
+            }
+            p.final_c    = total_cost(term, w_term);
+            p.final_pd   = static_cast<double>(term.success_h1_cumul);
+            p.final_cost = p.final_pd > 0.0
+                               ? (p.final_c / p.final_pd)
+                               : std::numeric_limits<double>::max();
+            p.prob_bin   = ip;
+
+            const SizeType idx = trace.paths.size();
+            trace.paths.push_back(std::move(p));
+            if (trace.paths[idx].final_cost < best_cost[ip]) {
+                best_cost[ip] = trace.paths[idx].final_cost;
+                best_idx[ip]  = idx;
+            }
+        }
+    }
+
+    for (SizeType ip = 0; ip < nprobs; ++ip) {
+        if (best_idx[ip] != std::numeric_limits<SizeType>::max()) {
+            trace.frontier_indices.push_back(best_idx[ip]);
+        }
+    }
+
+    const auto t1  = std::chrono::steady_clock::now();
+    trace.solve_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    return trace;
 }
 
 } // namespace dts

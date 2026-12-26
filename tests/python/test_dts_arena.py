@@ -540,3 +540,28 @@ def test_run_benchmarks_pm_formatting():
     assert mod.pm(1.0, 0.0, is_ref=True) == "1"
     assert mod.pm(2.5, 0.0, is_ref=False) == "2.500 ± 0.000"
     assert mod.pm(None, None) == "–"
+
+
+def test_trace_improved_returns_paths_beam_and_frontier():
+    bp = np.array([2.0, 2.5, 1.5, 2.0, 1.5, 1.0, 2.0, 1.0], dtype=np.float32)
+    eng = _engine(bp, nbins=32, snr_final=8.0, min_pd=0.1)
+    cfg = dts.GridConfig()
+    cfg.ntrials = 256
+    cfg.nprobs = 12
+    cfg.nthresholds = 30
+    cfg.thres_neigh = 6
+    cfg.nthreads = 1
+    tr = dts.trace_improved(eng, cfg, min_prob=0.01)
+    assert len(tr["guess_path"]) == len(bp)
+    assert len(tr["beam_lo"]) == len(bp)
+    assert len(tr["beam_hi"]) == len(bp)
+    assert np.all(tr["beam_lo"] <= tr["beam_hi"])
+    assert len(tr["paths"]) > 0
+    assert len(tr["frontier_indices"]) > 0
+    for idx in tr["frontier_indices"]:
+        p = tr["paths"][idx]
+        assert len(p["thresholds"]) == len(bp)
+        assert len(p["stage_n"]) == len(bp)
+        assert len(p["stage_pd"]) == len(bp)
+        assert p["final_pd"] >= 0.01
+        assert p["final_cost"] > 0.0

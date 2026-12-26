@@ -604,6 +604,45 @@ PYBIND11_MODULE(_dts, m) {
         py::arg("cal_config") = dts::CalibrationConfig{});
 
     m.def(
+        "trace_improved",
+        [](const dts::BankEngine& e, const dts::GridConfig& cfg,
+           float min_prob) {
+            dts::GridTrace tr;
+            {
+                py::gil_scoped_release rel;
+                tr = dts::trace_improved(e, cfg, min_prob);
+            }
+            py::list paths;
+            for (const auto& p : tr.paths) {
+                py::dict pd;
+                pd["thresholds"] = vec_to_np_f32(p.thresholds);
+                pd["stage_n"]    = vec_to_np_f64(p.stage_n);
+                pd["stage_pd"]   = vec_to_np_f64(p.stage_pd);
+                pd["final_c"]    = p.final_c;
+                pd["final_pd"]   = p.final_pd;
+                pd["final_cost"] = p.final_cost;
+                pd["prob_bin"]   = p.prob_bin;
+                paths.append(pd);
+            }
+            py::dict out;
+            out["thresholds_grid"] = vec_to_np_f32(tr.thresholds_grid);
+            out["probs_grid"]      = vec_to_np_f32(tr.probs_grid);
+            out["guess_path"]      = vec_to_np_f32(tr.guess_path);
+            out["beam_lo"]         = vec_to_np_f32(tr.beam_lo);
+            out["beam_hi"]         = vec_to_np_f32(tr.beam_hi);
+            out["paths"]           = paths;
+            py::list fi;
+            for (const auto idx : tr.frontier_indices) {
+                fi.append(idx);
+            }
+            out["frontier_indices"] = fi;
+            out["solve_ms"]         = tr.solve_ms;
+            return out;
+        },
+        py::arg("engine"), py::arg("config") = dts::GridConfig{},
+        py::arg("min_prob") = 0.001F);
+
+    m.def(
         "solve_legacy",
         [](const dts::BankEngine& e, const dts::GridConfig& cfg) {
             dts::SolverResult r;

@@ -34,6 +34,7 @@ from ._dts import (
     solve_robust,
     solve_shared,
     standard_7_morphologies,
+    trace_improved,
     wlse_stage_tau,
 )
 
@@ -69,5 +70,6 @@ __all__ = [
     "solve_robust",
     "solve_shared",
     "standard_7_morphologies",
+    "trace_improved",
     "wlse_stage_tau",
 ]

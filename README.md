@@ -75,7 +75,8 @@ Full numerical outputs live in [data/bench_summary.json](data/bench_summary.json
 python3 scripts/run_benchmarks.py --quick           # about a minute
 python3 scripts/run_benchmarks.py --full --dry-run  # estimates the run time
 python3 scripts/run_benchmarks.py --full --plots docs/figures
-python3 scripts/plot_benchmarks.py                  # replot from data/bench_summary.json
+python3 scripts/plot_benchmarks.py                  # replot suite figures from data/bench_summary.json
+python3 scripts/plot_trajectories.py                # replot anatomy/frontier figures from data/frontier_summary.json
 ```
 
 ## Arena CLI

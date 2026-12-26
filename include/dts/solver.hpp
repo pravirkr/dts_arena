@@ -140,6 +140,35 @@ SolverResult solve_improved(const BankEngine& engine,
                             bool calibrate = false,
                             const CalibrationConfig& cal_cfg = {});
 
+/// One backtracked complete path from the improved grid DP.
+struct GridTracePath {
+    std::vector<float> thresholds;
+    std::vector<double> stage_n;
+    std::vector<double> stage_pd;
+    double final_c{0.0};
+    double final_pd{0.0};
+    double final_cost{0.0};
+    SizeType prob_bin{0};
+};
+
+/// Full DP table trace of mode "improved" (all complete paths, beam, and frontier).
+struct GridTrace {
+    std::vector<float> thresholds_grid;
+    std::vector<float> probs_grid;
+    std::vector<float> guess_path;
+    std::vector<float> beam_lo;
+    std::vector<float> beam_hi;
+    std::vector<GridTracePath> paths;
+    std::vector<SizeType> frontier_indices;
+    double solve_ms{0.0};
+};
+
+/// Run mode "improved" grid DP and return all complete paths with Pd >= min_prob,
+/// the beam bounds, and the minimum-cost path per occupied probability bin.
+GridTrace trace_improved(const BankEngine& engine,
+                         const GridConfig& config = {},
+                         float min_prob = 0.001F);
+
 /// Mode "legacy" (1 MC sim per transition; historical reference).
 SolverResult solve_legacy(const BankEngine& engine,
                           const GridConfig& config = {});

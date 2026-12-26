@@ -38,6 +38,20 @@ All pulsar runs use `boxcar_glrt`. CPU times are 4-thread solves; CUDA times are
 - **Yardsticks and bounds:** Transferred `dp1d` solves in 28–121 ms on GPU and stays within 2.5% of `descent` up to 256 bins (degrading to 2.04× at 1024 bins). In the recorded run, `markov` beat `descent` in 101/112 long-pattern solves (median 2.3% overall, 2.4% converged) while 3/112 diverged (1.4×, 1.6×, 3456×; tail-support filtering and monotonic restarts in `dts.markov` fix that failure mode). The known-profile 1D bound sits within 7% on short trees, ~2× on chained regions, and 160–1,100× below `descent` on `prod_127`.
 - **Short trees and backend parity:** Below 32 stages, all search solvers collapse onto the `1 + B_0` floor (within 5% at equal Pd). CPU and CUDA `BankEngine` runs agree across all solvers (identical on `descent`, `dp1d`, and `markov` under `keyed_lut`; see `suites.A.cpu_vs_cuda` in the JSON).
 
+### Schedule anatomy, legacy DP paths, and cost–detection frontier
+
+To see how schedules act stage by stage and across target `P_d` values (plotted from [data/frontier_summary.json](../data/frontier_summary.json) on `prod_127`, 64 bins, S/N 10, `2^17` shared fresh noise and signal trials):
+
+![Legacy Viterbi-DP path space](figures/legacy_dp_paths.png)
+
+![Fresh-bank schedule anatomy across rules, legacy improved, and descent](figures/schedule_anatomy.png)
+
+![Fresh-bank cost-detection Pareto frontier](figures/cost_frontier.png)
+
+- **Legacy DP search space (`legacy_dp_paths.png`):** Shows the 452 complete paths explored by the legacy Viterbi DP (`improved`) inside its beam around the Trials-Aware guess path and its discrete probability grid.
+- **Stage-by-stage anatomy (`schedule_anatomy.png`):** On shared fresh trials, `descent` stays loose through early branching and tightens once branching subsides, hitting `P_d = 0.5, 0.3, 0.1` cleanly while `improved` (target `0.1`) drops to `0.094` and the simple rules carry 1–2 orders of magnitude more surviving noise nodes.
+- **Cost–detection Pareto frontier (`cost_frontier.png`):** Sweeping target `P_d` from `0.03` to `0.85` separates true performance from winner's curse: `improved`'s fresh-bank frontier shifts up and left of its claimed DP curve, while `descent` dominates the entire frontier (with `dp1d` transferred close behind and `descent free` hugging the lower `min_pd` floor because `C` rises steeply with `P_d` on a 127-stage tree).
+
 ## Score modes
 
 All arms run `descent` (`pin`, Pd 0.1) on `prod_127` across 14 white-noise regimes (`N = 64, 256`; `S/N = 7.5, 10`; `wtsp = 1.5, 1.2`; narrow/wide duty-cycle sweeps) and 4 red-noise regimes. **EP GPU** and **EP CPU** are predicted search wall-clock ratios from the `dts.ep_wallclock` model, not measured end-to-end EP runs.
@@ -74,7 +88,8 @@ Needs a CUDA build for the full matrix, plus a local `loki` build for Suite D:
 python3 scripts/run_benchmarks.py --quick
 python3 scripts/run_benchmarks.py --full --dry-run
 python3 scripts/run_benchmarks.py --full --plots docs/figures
-python3 scripts/plot_benchmarks.py   # regenerate figures from data/bench_summary.json
+python3 scripts/plot_benchmarks.py   # regenerate suite figures from data/bench_summary.json
+python3 scripts/plot_trajectories.py # regenerate anatomy/frontier figures from data/frontier_summary.json
 ```
 
-All raw numbers and per-check parity rows are stored in [data/bench_summary.json](../data/bench_summary.json).
+All raw numbers and per-check parity rows are stored in [data/bench_summary.json](../data/bench_summary.json) and [data/frontier_summary.json](../data/frontier_summary.json).
