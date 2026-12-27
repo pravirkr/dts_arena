@@ -683,10 +683,10 @@ def plot_cost_frontier(summary: dict[str, Any], outdir: Path) -> Path:
     unpruned = float(np.sum(np.cumprod(bp)))
     ax.annotate(
         rf"Unpruned ($P_d=1$): $L \sim 10^{{{np.log10(unpruned):.0f}}}$",
-        xy=(0.985, 0.98),
+        xy=(0.985, 0.03),
         xycoords="axes fraction",
         ha="right",
-        va="top",
+        va="bottom",
         fontsize=8.2,
         color="#222222",
         bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "edgecolor": "#CCCCCC", "alpha": 0.9},

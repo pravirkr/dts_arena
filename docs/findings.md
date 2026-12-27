@@ -59,17 +59,18 @@ a useful yardstick rather than a production solver:
 
 - the score of a template-bank maximum is not Markov, so transition kernels fit
   to one-stage scores approximate the true noise genealogy;
-- estimating the chains and iterating the fixed point takes 4.4–5.2 s on GPU for
+- estimating the chains and iterating the fixed point takes 4.5–5.3 s on GPU for
   `prod_127`, against 0.3–1.4 s for `descent`;
-- the fixed point is not unique, and sparse tail density in the 64-bin
-  implementation can trigger spurious crossings (3 of 112 long-pattern solves
-  in the recorded [benchmark](benchmarks.md#solvers) diverged by 1.4× to 3,456×;
-  tail-support filtering and monotonic round restarts in `dts.markov` fix that
-  failure mode).
+- the fixed point is not unique, and sparse tails of the densities can create
+  spurious crossings. `dts.markov` ignores cells without support and keeps the best
+  round, and none of the 112 long-pattern solves of the
+  [benchmark](benchmarks.md#solvers) costs more than 1.04 times `descent`;
+- it pins Pd without a guard, so 46 of 208 solves miss the target by more than two
+  standard errors. `descent` misses none.
 
-It does show what is left to gain. In the recorded benchmark it is cheaper than
-`descent` at equal Pd in 101 of 112 long-pattern solves (median 2.3% over all
-112, 2.4% over the 109 that converged), with the same number of signal trials.
+It does show what is left to gain. In the benchmark it is cheaper than `descent` at
+equal Pd in 107 of 112 long-pattern solves (median 1.8%), with the same number of
+signal trials.
 
 ### Simple rules are not a substitute for a solver
 
@@ -151,8 +152,8 @@ for whitened data at 256 bins or more.
 
 Ordered by expected value for the effort. Each has a test that would settle it.
 
-1. **Markov fixed point as a start for `descent`.** It is often a few percent cheaper
-   and sometimes far off, which the comparison on independent noise would catch.
+1. **Markov fixed point as a start for `descent`.** It is usually about 2% cheaper
+   and at worst 4% dearer, which the comparison on independent noise would catch.
    Test: C at equal Pd over at least 16 seeds, and the worst seed.
 2. **Larger signal bank at few bins.** `descent.nsignal` = 2^16 for up to 64 bins,
    where most of the search work lies. Test: C at equal Pd over at least 16 seeds

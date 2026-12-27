@@ -608,16 +608,19 @@ def plot_domains_and_parity(summary: dict[str, Any], outdir: Path) -> Path:
     xd = np.arange(len(cases), dtype=float)
     bw = 0.25
     series = [
-        ("cpu", "keyed_lut", "CPU (exact match)", "#009E73"),
-        ("cuda", "philox", "CUDA philox (|ΔC/Pd|≤1.4%)", "#0072B2"),
-        ("cuda", "keyed_lut", "CUDA keyed_lut (|ΔC/Pd|≤3.5%)", "#E69F00"),
+        ("cpu", "keyed_lut", "CPU keyed_lut", "#009E73"),
+        ("cuda", "philox", "CUDA philox", "#0072B2"),
+        ("cuda", "keyed_lut", "CUDA keyed_lut", "#E69F00"),
     ]
     for idx, (ex, rng_mode, label, col) in enumerate(series):
         vals = [
             d_map[(ex, rng_mode, c)]["solve_ms"] / d_map[(ex, rng_mode, c)]["solve_ms_loki"]
             for c, _ in cases
         ]
-        ax.bar(xd + (idx - 1) * bw, vals, width=bw, color=col, label=label)
+        spread = max(abs(d_map[(ex, rng_mode, c)]["cost_ratio"] - 1.0) for c, _ in cases)
+        same = all(d_map[(ex, rng_mode, c)]["max_threshold_diff"] == 0.0 for c, _ in cases)
+        note = "identical schedules" if same else f"|ΔC/Pd| ≤ {np.ceil(1000.0 * spread) / 10.0:.1f}%"
+        ax.bar(xd + (idx - 1) * bw, vals, width=bw, color=col, label=f"{label} ({note})")
     ax.axhline(1.0, color="#333333", lw=1.1, ls="--")
     ax.set_xticks(xd)
     ax.set_xticklabels([lbl for _, lbl in cases])

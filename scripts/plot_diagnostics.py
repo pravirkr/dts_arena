@@ -68,9 +68,9 @@ COLORS = {
     "robust": "#D55E00",
     "improved": "#C44E52",
     "legacy": "#7F7F7F",
-    "constant_load": "#D55E00",
-    "trials": "#9B59B6",
-    "bound": "#009E73",
+    "constant_load": "#332288",
+    "trials": "#88CCEE",
+    "bound": "#AA4499",
     "determine": "#999933",
 }
 
@@ -205,14 +205,22 @@ def _shift_to_cost(
         lo -= 3.0
     while cost_at(hi, n_fast) > target_c and hi < 15.0:
         hi += 3.0
-    for _ in range(12):
+    for _ in range(8):
         mid = 0.5 * (lo + hi)
         if cost_at(mid, n_fast) > target_c:
             lo = mid
         else:
             hi = mid
-    # Final 3-step polish at full n_h0 for exact cost match.
-    for _ in range(3):
+    # The small bank is noisy: bracket the target again on the full one.
+    pad = 0.05
+    while cost_at(lo, n_h0) < target_c and pad < 5.0:
+        lo -= pad
+        pad *= 2.0
+    pad = 0.05
+    while cost_at(hi, n_h0) > target_c and pad < 5.0:
+        hi += pad
+        pad *= 2.0
+    for _ in range(12):
         mid = 0.5 * (lo + hi)
         if cost_at(mid, n_h0) > target_c:
             lo = mid
@@ -455,7 +463,7 @@ def _compute_sensitivity_pareto(
 ) -> dict[str, Any]:
     print("3/3 computing compute-vs-sensitivity Pareto (Pd(S/N) & S/N_50(C))...", flush=True)
     h0_seed = SEED0 + 801
-    snrs = [6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0, 12.0, 13.0]
+    snrs = [6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0]
 
     eval_glrt = _make_engine(exec_mode=exec_mode, nthreads=nthreads)
     eval_wlse = _make_engine(arm="tuned-0.78", exec_mode=exec_mode, nthreads=nthreads)
@@ -561,7 +569,7 @@ def _compute_sensitivity_pareto(
             s_r, c_r = _shift_to_cost(eval_glrt, rbase, c_tgt, n_h0, h0_seed)
             snr50_curves[rname].append({"c": c_r, "snr50": snr50_of(s_r, h1_glrt)})
 
-    # Unpruned ceiling: no intermediate pruning, final stage threshold at 1-in-N_tree FAP (N_tree ~ 1.6e16)
+    # Unpruned ceiling: no intermediate pruning, final stage threshold at 1-in-N_tree FAP over all leaves, phases and widths
     bp = branching.get_pattern(PRESET["pattern"])
     n_templates_final = float(np.prod(bp)) * PRESET["nbins"] * len(eval_glrt.widths())
     fap_thr = float(dts.fap_threshold(1.0 / n_templates_final, 1.0))
@@ -579,6 +587,7 @@ def _compute_sensitivity_pareto(
         "snr50_curves": snr50_curves,
         "unpruned_fap_thr": fap_thr,
         "unpruned_snr50": unpruned_snr50,
+        "unpruned_c": float(np.sum(np.cumprod(bp))),
     }
 
 
@@ -624,7 +633,7 @@ def plot_descent_convergence(diag: dict[str, Any], outdir: Path) -> Path:
             ha="center",
             va="bottom",
             fontsize=7.4,
-            fontweight="bold" if abs(y - 1.0) < 0.01 else "normal",
+            fontweight="bold" if bar is bars[-1] else "normal",
         )
     mk_ratio = prog["markov"]["eq_c"] / ref_c
     ax1.axhline(1.0, color=COLORS["descent"], ls="--", lw=1.0, alpha=0.7, zorder=2)
@@ -656,7 +665,7 @@ def plot_descent_convergence(diag: dict[str, Any], outdir: Path) -> Path:
     yg = np.array([r["eq_c"] / c_hi for r in sg])
     eg = yg * np.array([r["eq_c_se"] for r in sg])
 
-    ax2.axhline(1.0, color="#333333", ls="--", lw=1.1, label="Exact 1D C*  /  GLRT nsignal=2^17 ref")
+    ax2.axhline(1.0, color="#333333", ls="--", lw=1.1, label=r"Exact 1D $C^*$ / GLRT at nsignal $= 2^{17}$")
     ax2.axhline(
         prog["markov"]["eq_c"] / c_hi,
         color=COLORS["markov"],
@@ -673,7 +682,7 @@ def plot_descent_convergence(diag: dict[str, Any], outdir: Path) -> Path:
         lw=1.8,
         capsize=3,
         color=COLORS["dp1d"],
-        label="gaussian_1d: C / C* (exact global opt)",
+        label=r"gaussian_1d: $C / C^*$ (exact global optimum)",
     )
     ax2.errorbar(
         ns,
@@ -684,17 +693,17 @@ def plot_descent_convergence(diag: dict[str, Any], outdir: Path) -> Path:
         lw=1.8,
         capsize=3,
         color=COLORS["descent"],
-        label="boxcar_glrt: C / C(nsignal=2^17)",
+        label=r"boxcar_glrt: $C / C(2^{17})$",
     )
     ax2.axvline(1 << 15, color="0.55", ls="-.", lw=0.9, alpha=0.7)
-    ax2.text(1 << 15, 1.155, " default 2^15", fontsize=7.6, color="0.35", va="top")
+    ax2.text(1 << 15, 0.966, " default $2^{15}$", fontsize=7.6, color="0.35", va="bottom")
     ax2.set_xscale("log", base=2)
     ax2.set_xticks(ns)
     ax2.set_xticklabels([f"$2^{{{int(np.log2(v))}}}$" for v in ns])
-    ax2.set_ylim(0.96, 1.165)
+    ax2.set_ylim(0.96, 1.185)
     ax2.set_xlabel("Signal bank size (descent.nsignal)")
     ax2.set_ylabel("Equal-Pd cost ratio")
-    ax2.set_title("(b) Convergence to optimum with signal-bank size")
+    ax2.set_title("(b) Convergence with signal-bank size")
     ax2.legend(loc="upper right")
 
     fig.tight_layout()
@@ -716,26 +725,37 @@ def plot_kkt_optimality(diag: dict[str, Any], outdir: Path) -> Path:
         ("bound", "Bound", COLORS["bound"], "--", ">", 1.5),
         ("constant_load", "Constant load", COLORS["constant_load"], "-.", "P", 1.5),
         ("improved", "Legacy improved", COLORS["improved"], ":", "D", 1.6),
-        ("dp1d", "dp1d transferred", "#1B9E77", "-", "^", 1.5),
+        ("dp1d", "dp1d transferred", COLORS["dp1d"], "-", "^", 1.5),
         ("markov", "Coupled Markov", COLORS["markov"], "--", "s", 1.7),
         ("descent", "descent", COLORS["descent"], "-", "o", 2.2),
     ]
     ax1.axhline(1.0, color="#333333", ls="--", lw=0.9, alpha=0.6)
     for key, label, col, ls, mk, lw in styles:
         vals = solvers[key]["lambdas"]
-        xs = [c for c, v in zip(centers, vals, strict=True) if v is not None]
-        ys = [v / ref_med for v in vals if v is not None]
+        xs = centers
+        ys = [np.nan if v is None else v / ref_med for v in vals]  # gaps stay open
         ax1.plot(xs, ys, ls=ls, marker=mk, ms=4.8, lw=lw, color=col, label=label, zorder=4 if key == "descent" else 3)
 
     ax1.set_yscale("log")
     ax1.set_xlim(0, 128)
-    ax1.set_ylim(3e-3, 3e2)
+    ax1.set_ylim(1e-4, 3e2)
     ax1.yaxis.set_major_locator(LogLocator(base=10))
     ax1.yaxis.set_major_formatter(LogFormatterMathtext(base=10))
     ax1.set_xlabel("Stage block center, s (16 blocks across 127 stages)")
     ax1.set_ylabel(r"Normalized marginal price, $\hat{\lambda}_b / \tilde{\lambda}_{\mathrm{descent}}$")
     ax1.set_title(r"(a) Stage-wise KKT balance: $\lambda_s = -\partial C / \partial P_d$ (flat = optimal)")
-    ax1.legend(loc="lower right", ncol=2)
+    ax1.text(
+        0.03,
+        0.05,
+        "Blocks that lose too little\nsignal to price are left out.\n"
+        "Bound runs off the axis:\nits late cuts save no cost.",
+        transform=ax1.transAxes,
+        ha="left",
+        va="bottom",
+        fontsize=7.6,
+        color="0.35",
+    )
+    ax1.legend(loc="upper right", ncol=2)
 
     # Panel (b): KKT spread (log10 IQR) vs equal-Pd C / C_descent
     order = ["descent", "markov", "dp1d", "improved", "constant_load", "bound"]
@@ -748,12 +768,12 @@ def plot_kkt_optimality(diag: dict[str, Any], outdir: Path) -> Path:
         "bound": "Bound",
     }
     offsets = {
-        "descent": (6, 5),
-        "markov": (6, -10),
-        "dp1d": (6, 5),
-        "improved": (6, 4),
-        "constant_load": (-6, 6),
-        "bound": (-6, -12),
+        "descent": (0, 9),
+        "markov": (7, -13),
+        "dp1d": (0, 9),
+        "improved": (8, -3),
+        "constant_load": (8, -3),
+        "bound": (-8, -3),
     }
     for k in order:
         d = solvers[k]
@@ -762,16 +782,20 @@ def plot_kkt_optimality(diag: dict[str, Any], outdir: Path) -> Path:
         col = COLORS[k]
         ax2.scatter([x], [y], s=72, color=col, edgecolor="#222222", lw=0.6, zorder=4)
         dx, dy = offsets[k]
-        ha = "right" if dx < 0 else "left"
+        ha = "center" if dx == 0 else "right" if dx < 0 else "left"
         ax2.annotate(labels[k], (x, y), xytext=(dx, dy), textcoords="offset points", ha=ha, fontsize=8.0, color=col, fontweight="bold" if k == "descent" else "normal")
     ax2.axhline(1.0, color=COLORS["descent"], ls="--", lw=1.0, alpha=0.6)
     ax2.set_yscale("log")
-    ax2.set_xlim(-0.04, max(solvers[k]["log10_iqr"] for k in order) * 1.15)
+    ax2.set_xscale("log")
+    ax2.set_xlim(0.02, max(solvers[k]["log10_iqr"] for k in order) * 1.8)
+    ax2.xaxis.set_major_locator(FixedLocator([0.03, 0.1, 0.3, 1, 3, 10]))
+    ax2.xaxis.set_minor_locator(FixedLocator([]))
+    ax2.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
     ax2.set_ylim(0.85, max(solvers[k]["eq_c_over_descent"] for k in order) * 1.45)
     _set_plain_log_ticks(ax2, [1, 2, 5, 10, 20])
-    ax2.set_xlabel(r"KKT imbalance: $\mathrm{IQR}(\log_{10} \hat{\lambda}_b)$ across active blocks")
+    ax2.set_xlabel(r"KKT imbalance: $\mathrm{IQR}(\log_{10} \hat{\lambda}_b)$ across active blocks (dex)")
     ax2.set_ylabel("Fresh-bank C / C_descent at Pd = 0.10")
-    ax2.set_title("(b) Flatter KKT price yields lower search cost")
+    ax2.set_title("(b) Price imbalance against search cost")
 
     fig.tight_layout()
     out = outdir / "kkt_optimality.png"
@@ -807,13 +831,13 @@ def plot_solver_efficiency_pareto(bench: dict[str, Any], outdir: Path) -> Path:
         "descent": (-6, -12, "right"),
         "dp1d": (6, 4, "left"),
         "markov": (-6, -12, "right"),
-        "shared": (6, 5, "left"),
-        "robust": (6, -11, "left"),
-        "improved": (-6, 8, "right"),
-        "legacy": (-6, 7, "right"),
-        "constant_load": (6, -4, "left"),
-        "trials": (6, -4, "left"),
-        "bound": (6, -4, "left"),
+        "shared": (-22, 9, "right"),
+        "robust": (0, -15, "center"),
+        "improved": (-6, 10, "center"),
+        "legacy": (8, -3, "left"),
+        "constant_load": (0, 9, "center"),
+        "trials": (0, -15, "center"),
+        "bound": (0, 9, "center"),
         "determine": (6, -4, "left"),
     }
     ax1.axhline(1.0, color=COLORS["descent"], ls="--", lw=1.1, alpha=0.65)
@@ -821,7 +845,7 @@ def plot_solver_efficiency_pareto(bench: dict[str, Any], outdir: Path) -> Path:
         sub = [
             r
             for r in long_rows
-            if r["solver"] == s and r.get("c_over_descent") is not None and r["c_over_descent"] < 500
+            if r["solver"] == s and r.get("c_over_descent") is not None
         ]
         if not sub:
             continue
@@ -876,11 +900,11 @@ def plot_solver_efficiency_pareto(bench: dict[str, Any], outdir: Path) -> Path:
     ax1.set_xscale("log")
     ax1.set_yscale("log")
     ax1.set_xlim(10.0, 2.0e6)
-    ax1.set_ylim(0.75, 220.0)
+    ax1.set_ylim(0.66, 220.0)
     _set_plain_log_ticks(ax1, [1, 2, 5, 10, 20, 50, 100])
     ax1.set_xlabel("Geometric-mean solve time across long patterns (ms)")
     ax1.set_ylabel("Geometric-mean C / C_descent at equal Pd")
-    ax1.set_title("(a) Multi-regime solver-efficiency Pareto (14 long patterns)")
+    ax1.set_title("(a) Solve time against cost on 14 long-pattern regimes")
     ax1.legend(loc="upper right")
 
     # Panel (b): Per-family geometric-mean C / C_descent comparison
@@ -917,7 +941,7 @@ def plot_solver_efficiency_pareto(bench: dict[str, Any], outdir: Path) -> Path:
     ax2.set_xticks(x)
     ax2.set_xticklabels([f for f, _ in families])
     ax2.set_ylabel("Geometric-mean C / C_descent")
-    ax2.set_title("(b) Consistency across all four pattern families")
+    ax2.set_title("(b) Cost by pattern family")
     ax2.legend(loc="upper right", ncol=2, columnspacing=0.8)
 
     fig.tight_layout()
@@ -948,13 +972,13 @@ def plot_sensitivity_pareto(diag: dict[str, Any], outdir: Path) -> Path:
     ax1.axhline(0.50, color="0.45", ls=":", lw=0.9, alpha=0.7)
     for key, label, col, ls, mk, lw in series:
         d = fixed[key]
-        ax1.plot(snrs, d["pds"], ls=ls, marker=mk, ms=4.5, lw=lw, color=col, label=f"{label} (S/N50={d['snr50']:.2f})")
-    ax1.set_xlim(6.5, 13.0)
+        ax1.plot(snrs, d["pds"], ls=ls, marker=mk, ms=4.5, lw=lw, color=col, label=f"{label} ($\\mathrm{{S/N}}_{{50}}$ = {d['snr50']:.1f})")
+    ax1.set_xlim(6.5, 18.0)
     ax1.set_ylim(-0.02, 1.03)
     ax1.set_xlabel("True pulsar S/N")
     ax1.set_ylabel(r"Detection probability, $P_d$")
     ax1.set_title(r"(a) Sensitivity curve at fixed compute ($C = 10^4$ nodes/trial)")
-    ax1.legend(loc="lower right")
+    ax1.legend(loc="upper left")
 
     # Panel (b): Compute budget C vs Minimum Detectable S/N (for Pd = 0.50)
     for key, label, col, ls, mk, lw in series:
@@ -975,13 +999,13 @@ def plot_sensitivity_pareto(diag: dict[str, Any], outdir: Path) -> Path:
         )
     unp = sens["unpruned_snr50"]
     if np.isfinite(unp):
-        ax2.axhline(unp, color="0.35", ls="--", lw=1.2, label=f"Unpruned FAP floor (S/N50={unp:.2f}, C~10^16)")
+        ax2.axhline(unp, color="0.35", ls="--", lw=1.2, label=rf"Unpruned floor, $C \sim 10^{{{np.log10(sens['unpruned_c']):.0f}}}$ ($\mathrm{{S/N}}_{{50}}$ = {unp:.1f})")
     ax2.set_xscale("log")
     ax2.xaxis.set_major_locator(LogLocator(base=10))
     ax2.xaxis.set_major_formatter(LogFormatterMathtext(base=10))
     ax2.set_xlim(4e2, 8e6)
-    ax2.set_ylim(7.8, 12.8)
-    ax2.set_xlabel("Search compute budget, C (nodes scored per stage-0 trial)")
+    ax2.set_ylim(7.6, 18.4)
+    ax2.set_xlabel("Search compute budget, C (nodes per stage-0 candidate)")
     ax2.set_ylabel(r"Minimum detectable S/N (for $P_d = 0.50$, lower is better)")
     ax2.set_title("(b) Compute–sensitivity Pareto (prod_127, 64 bins)")
     ax2.legend(loc="upper right")

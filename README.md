@@ -77,6 +77,7 @@ python3 scripts/run_benchmarks.py --full --dry-run  # estimates the run time
 python3 scripts/run_benchmarks.py --full --plots docs/figures
 python3 scripts/plot_benchmarks.py                  # replot suite figures from data/bench_summary.json
 python3 scripts/plot_trajectories.py                # replot anatomy/frontier figures from data/frontier_summary.json
+python3 scripts/plot_diagnostics.py                 # replot diagnostic figures from data/diagnostics_summary.json
 ```
 
 ## Arena CLI
