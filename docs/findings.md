@@ -98,6 +98,12 @@ the reference at the union of the two schedules keeps both on the same noise.
   two standard errors, so that the delivered Pd reaches the target in about 98% of
   the solves. At Pd 0.1, C rises with the second to fourth power of Pd, which
   turns the guard of 1.7% in Pd into that cost.
+- **Headroom below averaged `descent` is under 3%.** High-precision gold-standard
+  schedules (`2^20` noise / `2^19` signal, 8 fresh replicates) beat the 4-solve
+  average by 1.9% on `prod_127` (64 bins), 2.9% at 256 bins, 3.1% on
+  `ep_chain_r02`, and 0.3% on `late_burst_127`. Diverse starts converge to a
+  single convex basin, and unconstrained continuation models on the full fold add
+  no measurable gain beyond the single-stage score.
 - **C is not memory.** The descent minimises the total work. On one plan the peak
   population rose by 34% while C fell.
 - **Short trees have little to gain.** Below about 32 stages at moderate S/N, C is
@@ -114,11 +120,11 @@ the reference at the union of the two schedules keeps both on the same noise.
   `oup4` in most regimes and pays for it with narrow pulses: at equal detection of
   all shapes (`Call7`) it usually costs more than the plain maximum. See the
   [benchmark](benchmarks.md#score-modes).
-- **Node counts are not wall-clock.** The exact exponential adds about 0.43 to
-  0.46 ns per node on a GPU. At 64 bins this is about 11% of the kernel time per
-  node, which cancels a quarter to more than half of the gain in most regimes; at
-  256 bins it is about 3.5%. The first stages, where nearly every node survives,
-  dilute the gain further.
+- **Node counts are not wall-clock.** Under `-use_fast_math`, `expf` is already
+  lowered to hardware SFU instructions (`MUFU.EX2`); the remaining 0.43 to
+  0.46 ns per node on a GPU is about 11% of the kernel time at 64 bins (cancelling
+  a quarter to more than half of the node gain) and about 3.5% at 256 bins. The
+  first stages, where nearly every node survives, dilute the gain further.
 - **Bright signals reverse the gain.** When a strong source fills the candidate
   storage, a width-marginalised score widens its halo and can keep more nodes than
   the plain maximum.
@@ -147,31 +153,45 @@ for whitened data at 256 bins or more.
 | More trials for the forward grid searches | removes the bias, not the lost survivor state |
 | Coupled Markov fixed point in production | see [above](#the-coupled-markov-fixed-point-is-a-yardstick) |
 | Exchange moves on the optimisation samples | selects noise: 1.06 to 1.59 times the cost when graded on fresh trials with two rounds |
+| Explicit hardware exponential (`wlse_sfu_exp`) | `-use_fast_math` already lowers `expf` to hardware `MUFU.EX2` SFU instructions; zero additional speedup |
+| Randomised pruning (mixing two schedules) | the measured C(Pd) curve is convex everywhere; mixtures are strictly worse than their midpoint |
+| Non-Markov continuation value or second scalar state (runner-up, width, `N_eff`) | dual bounds and unconstrained fold models show ~0% non-Markov gain; 2D state rules regress 1.12 to 19.8 times at equal Pd |
+| Approximate 2D phase×width LSE, flat-top trapezoids, or extra τ(s) annealing | under equal 7-shape detection (`Call7`), minimax priors collapse 2D LSE to `tuned-0.78 WLSE` (0.99 to 1.04x); trapezoids gain only 6–8% and regress 10.7% on `box10`; `tuned-0.78` already anneals τ(s) |
+| Open-loop population cap in the threshold solver | overshoots target peak population by 1.5 to 2.2x, inflates `Call7` by 1.5 to 2.5x, and loses by 25 to 38% to closed-loop exact top-K trimming or lossless seed slicing |
+| Arbitrary stage skipping (`B_s ≤ 1.01`) or multi-stage (`L=4`) fusion in Fourier `(E, V)` EP | arbitrary skip subsets lose on 7/9 trees; production Fourier `(E, V)` EP is ALU/IFFT-bound (8–20% HBM bandwidth), so `L=4` removes zero IFFTs while overflowing registers. Only structural unbranched (`b_max(s) == 1`) fast paths help |
+| Non-contiguous segment orders or `diverging_pairs` in moving-grid searches | non-contiguous orders blow up `B_s` by 10^7 to 10^9x; `diverging_pairs` preserves `B_s` but its monotonic lever arm collapses moving-grid aggressive-tiling containment (27%→2% accel, 14%→0.1% jerk, 5.4%→0% circular) |
+| Joint K-run union threshold solver at default `min_pd = 0.10` (`U ≈ 0.64`) | single-run `descent` already places 72.5 to 93.9% of signal losses in the first 8 stages (`Neff ≈ 14.6/16`), leaving only 1.03 to 1.17x on middle-out schedules; at `U = 0.90`, scalar-shifting `descent(min_pd = 0.05–0.10)` captures the full 1.73x middle-out gain with no new solver |
+| Sibling top-k / family evidence, best-first stack search, coarser-tree trade-offs, or Cauchy–Schwarz cone pruning | sibling pruning hurts off-grid mismatch recovery; best-first adds no gain at fixed Pd; coarser trees explode `Call7` (2.3 to 18.4x); cone pruning skips only 0.2 to 3.2% of nodes |
+| Unscaled FP16 folds, diagonal `(E, V)` harmonic pre-whitening, raw-count early aborts, or greedy single-child eclipse latches | raw `V` overflows FP16 at stage 0 (`V[0] > 65504`); harmonic filtering breaks diagonal `(E, V)` covariance; raw survivor-count circuit breakers falsely abort 62 to 100% of bright pulsars via genealogical cascades; greedy eclipse latches collapse to 5–15% (jerk) and <3% (`n ≥ 4`) under real 3–5D branching |
 
 ## Open directions
 
 Ordered by expected value for the effort. Each has a test that would settle it.
 
-1. **Markov fixed point as a start for `descent`.** It is usually about 2% cheaper
-   and at worst 4% dearer, which the comparison on independent noise would catch.
-   Test: C at equal Pd over at least 16 seeds, and the worst seed.
-2. **Larger signal bank at few bins.** `descent.nsignal` = 2^16 for up to 64 bins,
+1. **Early-exit order-statistic pin (`OS-Pin`) at `2^19` trials.** The common
+   shift is an order statistic of per-trial margins; terminating trials once their
+   running minimum falls below a pilot lower bracket gives bit-exact shifts 4 to
+   5.8x faster than full-bank pinning, halves the `+2 SE` guard (saving 1.7 to
+   3.4% of live search work), and makes bank sizes independent of device VRAM.
+   Auto-bypass when `target_pd > 0.35`. Test: bit-exact shift parity and
+   fresh-bank Pd coverage across `NB = 16..1024`.
+2. **High-completeness (`U = 0.80–0.90`) multi-run shifting.** When targeting high
+   union completeness on middle-out schedules, design `descent` at
+   `min_pd = 0.05–0.10` (keeping losses front-loaded in independent early stages)
+   and shift the schedule down rather than designing at `min_pd = 0.30–0.35`
+   (1.73x lower cost on `prod_127`). Test: equal-U cost on held-out branching
+   patterns at `S/N = 7.5` and `10`.
+3. **Fast deterministic single-run solver (`ou_bcjr`).** A log-time OU physics
+   approximation matches or beats 4-solve averaged `descent` on single-run white
+   patterns in 17 to 39 ms on CPU and cuts worst-case regret on spiky trees.
+   Deferred until parity covers `kDoubleBoxcarGlrt`, `double_profile`,
+   `pd_policy = "free"`, KKT floor constraints, `ducy_max > 0.5`, and
+   non-power-of-two `nbins`.
+4. **Larger signal bank at few bins.** `descent.nsignal` = 2^16 for up to 64 bins,
    where most of the search work lies. Test: C at equal Pd over at least 16 seeds
    on the production and chained patterns, against the added solve time.
-3. **Larger pin bank.** 2^19 trials halve the standard error and with it the cost
-   of the guard, at the same protection of Pd. Test: spread of the delivered Pd and
-   mean C over seeds.
-4. **Early exit in the pin.** The common shift is an order statistic of the
-   trials' margins. Trials that already failed by more than any plausible shift
-   need no further stages, which would pay for the larger pin bank. Test:
-   identical shift, lower solve time.
-5. **Descent under a population limit.** Minimise C subject to a limit on max n_s,
-   or price the peak in the objective. Test: the trade-off curve between C and
-   max n_s on the chained patterns.
-6. **Skipped stages.** Where B_s ≤ 1.01 for consecutive stages, two segments could
-   be added before scoring once. Such stage pairs hold about 40% of the nodes in
-   two real searches. The model needs a stage without a threshold and its own cost.
-   Test: C and Pd of a schedule with skipped stages against the full one.
-7. **Hardware exponential at 64 bins.** `wlse_sfu_exp` changes the score by at most
-   1.2e-5 and its time per node is only estimated so far. Test: measured kernel
-   time against the exact exponential and `boxcar_glrt`.
+5. **External survey-level allocation (`A4`).** Jointly choosing `(K, S/N, U)`
+   across search tiers via concave-hull water-filling (with a mandatory per-region
+   Pd floor) yields large discovery gains per GPU-hour at the survey orchestrator
+   level outside the single-tree solver. Test: population injection study across
+   held-out S/N distributions and misspecification.
