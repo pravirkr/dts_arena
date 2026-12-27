@@ -160,10 +160,12 @@ over a few levels with shrinking margin and step. The start is the cheapest of a
 flat profile, a smooth one and the transferred `dp1d` solution.
 
 The result is pinned on a fresh bank of 2^17 signal trials to `min_pd` plus two
-standard errors. Cold solves compare it with one challenger on independent noise,
-pruned at the union of both schedules, and accept the challenger only if the
-paired cost difference is significant. The variance of that difference counts
-pairs of trials with distinct ancestors (Lee & Whiteley 2018).
+standard errors, then measured on fresh trials (`report`, on by default; it does
+not change the schedule). With `audit`, off by default, cold solves also compare it
+with one challenger on independent noise, pruned at the union of both schedules,
+and accept the challenger only if the paired cost difference is significant. The
+variance of that difference counts pairs of trials with distinct ancestors (Lee &
+Whiteley 2018).
 
 ### `dp1d`
 
@@ -249,7 +251,7 @@ against a local loki build on the CPU and on CUDA:
 | Scores of the same folds | within 2e-5 in S/N, for all four pulsar score modes |
 | Random numbers | the keyed generator of loki's CPU engine: simulated scores agree trial by trial |
 | C and Pd of a fixed schedule | agree within Monte Carlo errors at 64, 256 and 1024 bins |
-| `descent` on the CPU | bit-identical thresholds |
+| `descent` on the CPU | bit-identical thresholds, with `audit` on as in loki |
 | `descent` on CUDA | equal C / Pd over ten seeds |
 | Solve time | within a factor 1.35 of loki, geometric mean over the cases |
 

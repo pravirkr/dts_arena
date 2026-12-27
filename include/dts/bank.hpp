@@ -208,6 +208,12 @@ public:
     virtual void reset_telemetry() const noexcept      = 0;
     [[nodiscard]] virtual Telemetry telemetry() const noexcept = 0;
 
+    /// While the returned handle lives, the engine reuses its scratch buffers
+    /// between calls instead of allocating them anew (CUDA; nothing on the CPU).
+    [[nodiscard]] virtual std::shared_ptr<void> keep_scratch() const {
+        return nullptr;
+    }
+
     /// Unpruned H1 scores, stage-major (nstages x ntrials).
     [[nodiscard]] virtual std::vector<float>
     simulate_h1_scores(SizeType ntrials, uint64_t seed) const = 0;

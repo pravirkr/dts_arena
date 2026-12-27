@@ -336,7 +336,9 @@ PYBIND11_MODULE(_dts, m) {
         .def_readwrite("nnoise", &dts::DescentConfig::nnoise)
         .def_readwrite("nthreads", &dts::DescentConfig::nthreads)
         .def_readwrite("disable_pin_guard",
-                       &dts::DescentConfig::disable_pin_guard);
+                       &dts::DescentConfig::disable_pin_guard)
+        .def_readwrite("audit", &dts::DescentConfig::audit)
+        .def_readwrite("report", &dts::DescentConfig::report);
 
     py::class_<dts::GridConfig>(m, "GridConfig")
         .def(py::init<>())

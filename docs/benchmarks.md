@@ -22,7 +22,7 @@ See [methods.md](methods.md) for the solvers, score modes, and evaluator, and [f
 | loki commit | caf1fc5 |
 <!-- /bench -->
 
-The `markov` rows of Suite A and the `loki` parity rows were refreshed at this commit; all other rows come from the full run at `73ecfd7`.
+The `markov` rows of Suite A and the `loki` parity rows were refreshed at this commit; all other rows come from the full run at `73ecfd7`. Every `descent` row was solved with the paired audit, which is now off by default: without it and with GPU buffers reused within a solve, the schedules cost the same within 0.1% on average and take 12–31% less time on `prod_127` at S/N 10.
 
 Unless noted otherwise, the target is Pd 0.1 at the listed design S/N, every schedule is graded on the fresh trials above, and ratios compare schedules after a common shift to Pd 0.1 so a solver gains nothing by missing the target. A solve counts as missing the target when its delivered fresh-bank Pd falls more than two Monte Carlo standard errors below 0.1 (`< 0.0988` at 262,144 signal trials).
 

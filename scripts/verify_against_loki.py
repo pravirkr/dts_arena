@@ -215,6 +215,7 @@ def check_descent(loki: Any, exec_mode: str, nthreads: int) -> None:
     seeds = range(7139, 7149) if exec_mode == "cuda" else (7139,)
     dcfg = dts.DescentConfig()
     dcfg.nthreads = nthreads
+    dcfg.audit = True  # loki always audits
     ratios: dict[str, list[float]] = {}
     for label, bp, extra in cases:
         kw = {"nbins": 64, "snr_final": 10.0, "min_pd": 0.1} | extra

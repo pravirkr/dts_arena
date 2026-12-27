@@ -15,7 +15,7 @@ Standalone **CPU + CUDA** C++20/Python benchmark arena for Dynamic Threshold Sch
   - Strictly 1-profile homoscedastic pulsar scorers (`boxcar_glrt`, `double_boxcar_glrt`, `boxcar_wlse_oup4`, `boxcar_wlse_ush6`, pluggable `wlse_priors` / `wlse_tau_scale`, CUDA opt-in SFU `__expf` test arm) + exact 1D Gaussian walk (`gaussian_1d`) + residual power-law red noise ($\alpha = 1, 2$).
   - Lean CUDA specializations: 6 reachable `RegScorer` instantiations (`<32,16>`, `<64,16/32>`, `<128,16/32/64>`), `GenericScorer::run_warp` up to `nbins = 1024`, CUB compaction, `CudaSetDeviceGuard`, `free_on_device`, and `0 B` PTXAS local/stack spills.
 - **All Solvers Sharing One CPU+CUDA BankEngine:**
-  - `descent` (CPU + CUDA: wide first pin, analytical/smooth/flat starts, Dinkelbach `free` policy, 2-bit union paired audit with Lee–Whiteley variance),
+  - `descent` (CPU + CUDA: wide first pin, analytical/smooth/flat starts, Dinkelbach `free` policy, optional 2-bit union paired audit with Lee–Whiteley variance),
   - `shared`, `robust`, `improved` (+ `calibrate`), `legacy`, `determine_scheme`,
   - rule-based baselines `bound`, `trials`, `constant_load` (`dts.heuristics`),
   - Exact 1D backward distributional DP (`dp1d`) + marginal Gaussian lower bound + Python coupled Markov fixed-point yardstick (`dts.markov`).

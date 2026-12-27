@@ -302,6 +302,7 @@ TEST_CASE("descent and its paired audit run on CUDA", "[cuda][descent]") {
             cfg.nbank      = 16384;
             cfg.nnoise     = 4096;
             cfg.nthreads   = 1;
+            cfg.audit      = true;
             const auto sol = dts::solve_descent(*gpu, cfg);
             REQUIRE(sol.thresholds.size() == gpu->nstages());
             REQUIRE(sol.claimed_pd == Approx(0.3).margin(0.02));
@@ -319,5 +320,46 @@ TEST_CASE("descent and its paired audit run on CUDA", "[cuda][descent]") {
             const double se = std::sqrt(a.v_hat + b.v_hat);
             REQUIRE(std::abs(a.delta - b.delta) < (6.0 * se) + 1e-9);
         }
+    }
+}
+
+TEST_CASE("Kept scratch buffers do not change any result", "[cuda][scratch]") {
+    if (!dts::cuda_available()) {
+        SKIP("CUDA not enabled");
+    }
+    for (dts::SizeType nbins : {64, 256}) {
+        const auto prob = make_problem(dts::ScoreMode::kBoxcarGlrt, nbins);
+        const auto gpu  = make_engine(prob, dts::Exec::kCuda);
+        const std::vector<float> thr(gpu->nstages(), 0.5F);
+
+        // Sizes go up and down, so that kept blocks serve smaller requests.
+        const auto run = [&] {
+            std::vector<float> out;
+            for (const dts::SizeType n : {4096, 3000, 8192, 1024}) {
+                const auto h1 = gpu->simulate_h1_scores(n, 7);
+                const auto m  = gpu->h1_margins_above(thr, -0.5F, n, 8);
+                const auto g  = gpu->simulate_h0_genealogy(thr, n, 9);
+                out.insert(out.end(), h1.begin(), h1.end());
+                out.insert(out.end(), m.begin(), m.end());
+                out.insert(out.end(), g.scores.begin(), g.scores.end());
+                out.push_back(
+                    static_cast<float>(gpu->count_h1_survivors(thr, n, 10)));
+                out.push_back(static_cast<float>(
+                    gpu->evaluate_schedule(thr, n, 11, true).back().complexity));
+            }
+            return out;
+        };
+        const auto fresh = run();
+        std::unique_ptr<dts::SignalBank> bank;
+        {
+            const auto outer = gpu->keep_scratch();
+            REQUIRE(run() == fresh);
+            const auto inner = gpu->keep_scratch();
+            REQUIRE(run() == fresh);
+            bank = gpu->make_signal_bank(2048, 12);
+        }
+        REQUIRE(run() == fresh);
+        REQUIRE(bank->margins(thr) ==
+                gpu->make_signal_bank(2048, 12)->margins(thr));
     }
 }

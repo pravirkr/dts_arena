@@ -60,6 +60,11 @@ struct DescentConfig {
     SizeType nnoise{SizeType{1} << 15U};
     int nthreads{1};
     bool disable_pin_guard{false}; ///< For ablation studies (default false: +2 SE)
+    /// Compare the result with the analytical start on paired noise trials.
+    bool audit{false};
+    /// Measure Pd and C of the result on fresh trials. Without it claimed_pd is
+    /// that of the pin bank, and claimed_c, claimed_cost and peak_n stay 0.
+    bool report{true};
 };
 
 /// Configuration for grid-DP modes (legacy, improved, shared, robust).

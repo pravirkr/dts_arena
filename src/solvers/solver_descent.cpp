@@ -137,6 +137,7 @@ SolverResult solve_descent(const BankEngine& engine,
                            const DescentConfig& config) {
     const auto t_start = std::chrono::steady_clock::now();
     engine.reset_telemetry();
+    const auto scratch = engine.keep_scratch();
 
     const auto& prob       = engine.problem();
     const SizeType nstages = engine.nstages();
@@ -729,8 +730,8 @@ SolverResult solve_descent(const BankEngine& engine,
     double audit_delta  = 0.0;
     double audit_se     = 0.0;
     double audit_eff_r  = 0.0;
-    if (config.start.empty() && !g_analytical.empty() && nstages >= 2 &&
-        nnoise >= 2) {
+    if (config.audit && config.start.empty() && !g_analytical.empty() &&
+        nstages >= 2 && nnoise >= 2) {
         std::vector<float> ana_ref;
         if (interior) {
             ana_ref = analytical_start(signal, branching, search_pd,
@@ -803,28 +804,32 @@ SolverResult solve_descent(const BankEngine& engine,
                 if (audit_accepted) {
                     g                     = std::move(g_cand);
                     pin_shift             = cand_shift;
+                    pd_base_pin           = pd_cand_pin;
                     out.search_thresholds = std::move(best_cand);
                 }
             }
         }
     }
 
-    const SizeType cnt = engine.count_h1_survivors(
-        g, n, rng::derive_seed(seed, kBankReport));
-    out.claimed_pd = static_cast<double>(cnt) / static_cast<double>(n);
+    out.claimed_pd = pd_base_pin;
+    if (config.report) {
+        const SizeType cnt = engine.count_h1_survivors(
+            g, n, rng::derive_seed(seed, kBankReport));
+        out.claimed_pd = static_cast<double>(cnt) / static_cast<double>(n);
+        out.eval_states =
+            engine.evaluate_schedule(g, nnoise,
+                                     rng::derive_seed(seed, kNoiseReport),
+                                     /*h0_only=*/true);
+        out.claimed_c    = total_cost(out.eval_states.back(), w_term);
+        out.claimed_cost = out.claimed_pd > 0.0
+                               ? (out.claimed_c / out.claimed_pd)
+                               : std::numeric_limits<double>::max();
+        out.peak_n       = peak_population(out.eval_states);
+    }
     out.pd_se =
         std::sqrt(out.claimed_pd * (1.0 - out.claimed_pd) /
                   static_cast<double>(n));
     out.pd_trials = n;
-    out.eval_states = engine.evaluate_schedule(
-        g, nnoise, rng::derive_seed(seed, kNoiseReport), /*h0_only=*/true);
-    out.claimed_c = total_cost(out.eval_states.back(), w_term);
-    out.claimed_cost =
-        out.claimed_pd > 0.0
-            ? (out.claimed_c / out.claimed_pd)
-            : std::numeric_limits<double>::max();
-
-    out.peak_n = peak_population(out.eval_states);
 
     out.zscores.resize(nstages);
     for (SizeType s = 0; s < nstages; ++s) {

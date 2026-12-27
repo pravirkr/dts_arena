@@ -22,6 +22,7 @@
 
 #include "core/cpu_trials.hpp"
 #include "cuda/cuda_utils.cuh"
+#include "cuda/scratch_pool.cuh"
 #include "cuda/scorers_cuda.cuh"
 #include "dts/keyed_rng.hpp"
 #include "dts/scorer.hpp"
@@ -438,11 +439,16 @@ __global__ void gather_u32_kernel(const uint32_t* __restrict__ src,
     }
 }
 
-template <typename T> T* raw(thrust::device_vector<T>& v) {
+template <typename T, typename A> T* raw(thrust::device_vector<T, A>& v) {
     return thrust::raw_pointer_cast(v.data());
 }
-template <typename T> const T* raw(const thrust::device_vector<T>& v) {
+template <typename T, typename A>
+const T* raw(const thrust::device_vector<T, A>& v) {
     return thrust::raw_pointer_cast(v.data());
+}
+
+ScratchAllocator<uint8_t> scratch_of(ScratchPool& pool) {
+    return ScratchAllocator<uint8_t>(&pool);
 }
 
 void synchronize(cudaStream_t stream) {
@@ -465,7 +471,11 @@ dim3 grid_of(uint32_t n) { return dim3((n + kBlock - 1U) / kBlock); }
 /// satisfy a predicate. Must outlive the work it enqueued.
 template <typename Pred> class IndexSelector {
 public:
-    IndexSelector(uint32_t max_n, cudaStream_t stream) : m_stream(stream) {
+    IndexSelector(uint32_t max_n,
+                  cudaStream_t stream,
+                  const ScratchAllocator<uint8_t>& scratch)
+        : m_stream(stream),
+          m_temp(scratch) {
         select(max_n, Pred{}, nullptr, nullptr); // only sizes the scratch
         m_temp.resize(m_temp_bytes);
     }
@@ -483,7 +493,7 @@ public:
 private:
     cudaStream_t m_stream;
     size_t m_temp_bytes{0};
-    thrust::device_vector<uint8_t> m_temp;
+    ScratchVector<uint8_t> m_temp;
 };
 
 /// Canonical boxcars, and their (positive, negative) WLSE priors if any.
@@ -520,11 +530,15 @@ BoxTables make_box_tables(std::span<const SizeType> widths,
 /// SignalBank kept on the device: only the margins go to the host.
 class DeviceSignalBank final : public SignalBank {
 public:
-    DeviceSignalBank(int device_id, SizeType nstages, SizeType n)
+    DeviceSignalBank(int device_id,
+                     SizeType nstages,
+                     SizeType n,
+                     std::shared_ptr<ScratchPool> pool)
         : m_device_id(device_id),
           m_nstages(nstages),
           m_n(n),
-          m_device(std::make_unique<Device>()) {}
+          m_pool(std::move(pool)),
+          m_device(std::make_unique<Device>(m_pool.get())) {}
 
     ~DeviceSignalBank() override {
         free_on_device(m_device_id, [this] { m_device.reset(); });
@@ -548,7 +562,7 @@ public:
         const CudaSetDeviceGuard guard(m_device_id);
         const CudaStream stream;
         compute_margins(thresholds, stream);
-        thrust::device_vector<float> minima(m_nstages);
+        ScratchVector<float> minima(m_nstages, scratch_of(*m_pool));
         bank_survivor_minima_kernel<<<static_cast<uint32_t>(m_nstages), kBlock,
                                       0, stream>>>(
             raw(m_device->scores), raw(m_device->margins), raw(minima),
@@ -561,13 +575,18 @@ public:
     }
 
     /// Stage-major scores, filled by CudaBankEngine::simulate_h1_device().
-    thrust::device_vector<float>& scores() { return m_device->scores; }
+    ScratchVector<float>& scores() { return m_device->scores; }
 
 private:
     struct Device {
-        thrust::device_vector<float> scores;
-        thrust::device_vector<float> thresholds;
-        thrust::device_vector<float> margins;
+        explicit Device(ScratchPool* pool)
+            : scores(ScratchAllocator<float>(pool)),
+              thresholds(ScratchAllocator<float>(pool)),
+              margins(ScratchAllocator<float>(pool)) {}
+
+        ScratchVector<float> scores;
+        ScratchVector<float> thresholds;
+        ScratchVector<float> margins;
     };
 
     void compute_margins(std::span<const float> thresholds,
@@ -589,6 +608,7 @@ private:
     int m_device_id;
     SizeType m_nstages;
     SizeType m_n;
+    std::shared_ptr<ScratchPool> m_pool; ///< outlives the vectors
     std::unique_ptr<Device> m_device;
 };
 
@@ -598,7 +618,8 @@ public:
         : m_prob((prob.validate(1), prob)),
           m_device_id(cfg.device_id),
           m_use_philox(cfg.cuda_rng == CudaRngMode::kPhilox),
-          m_nstages(prob.nstages()) {
+          m_nstages(prob.nstages()),
+          m_pool(std::make_shared<ScratchPool>(cfg.device_id)) {
         const bool pulsar = is_pulsar_mode(prob.score_mode);
         m_nbins           = pulsar ? prob.nbins : 1;
         m_nbins_padded    = (m_nbins + 3U) & ~SizeType{3};
@@ -660,6 +681,10 @@ public:
         return t;
     }
 
+    std::shared_ptr<void> keep_scratch() const override {
+        return ScratchPool::keep(m_pool);
+    }
+
     std::vector<float> simulate_h1_scores(SizeType ntrials,
                                           uint64_t seed) const override {
         const CudaSetDeviceGuard guard(m_device_id);
@@ -700,7 +725,7 @@ public:
                 ->margins(thresholds);
         }
         const CudaStream stream;
-        thrust::device_vector<float> margins;
+        ScratchVector<float> margins(scratch_of(*m_pool));
         h1_margins_device(profile, m_signal.bias_snr, thresholds, min_margin,
                           ntrials, seed, stream, margins);
         std::vector<float> out(ntrials);
@@ -813,17 +838,18 @@ public:
 
         const CudaSetDeviceGuard guard(m_device_id);
         const CudaStream stream;
-        thrust::device_vector<float> folds(rows);
-        thrust::device_vector<float> next(rows);
-        thrust::device_vector<float> scores(ntrials);
-        thrust::device_vector<uint32_t> idx(ntrials);
-        thrust::device_vector<uint32_t> n_sel(1);
-        thrust::device_vector<uint32_t> n_in(2, n);
-        thrust::device_vector<uint8_t> alive_in(ntrials);
-        thrust::device_vector<uint32_t> root_in(ntrials);
-        thrust::device_vector<uint8_t> alive(m_nstages * ntrials);
-        thrust::device_vector<uint32_t> root(m_nstages * ntrials);
-        IndexSelector<NonZeroByte> selector(n, stream);
+        const auto scratch = scratch_of(*m_pool);
+        ScratchVector<float> folds(rows, scratch);
+        ScratchVector<float> next(rows, scratch);
+        ScratchVector<float> scores(ntrials, scratch);
+        ScratchVector<uint32_t> idx(ntrials, scratch);
+        ScratchVector<uint32_t> n_sel(1, scratch);
+        ScratchVector<uint32_t> n_in(2, n, scratch);
+        ScratchVector<uint8_t> alive_in(ntrials, scratch);
+        ScratchVector<uint32_t> root_in(ntrials, scratch);
+        ScratchVector<uint8_t> alive(m_nstages * ntrials, scratch);
+        ScratchVector<uint32_t> root(m_nstages * ntrials, scratch);
+        IndexSelector<NonZeroByte> selector(n, stream, scratch);
         record_vram((2 * rows + ntrials) * sizeof(float) +
                     (m_nstages * ntrials * (1 + sizeof(uint32_t))) +
                     selector.bytes());
@@ -1046,15 +1072,16 @@ private:
         const uint32_t nrows = trials.rows();
         const SizeType size  = static_cast<SizeType>(nrows) * m_nbins_padded;
         const SizeType kept  = genealogy != nullptr ? m_nstages : 1;
-        thrust::device_vector<float> folds(size);
-        thrust::device_vector<float> next(size);
-        thrust::device_vector<float> scores(kept * nrows);
-        thrust::device_vector<uint32_t> parent(
-            genealogy != nullptr ? kept * nrows : 0);
-        thrust::device_vector<uint32_t> idx(nrows);
-        thrust::device_vector<uint32_t> n_sel(2);
-        thrust::device_vector<uint32_t> counts(2 * (m_nstages + 1), n);
-        IndexSelector<AboveThreshold> selector(n, stream);
+        const auto scratch = scratch_of(*m_pool);
+        ScratchVector<float> folds(size, scratch);
+        ScratchVector<float> next(size, scratch);
+        ScratchVector<float> scores(kept * nrows, scratch);
+        ScratchVector<uint32_t> parent(
+            genealogy != nullptr ? kept * nrows : 0, scratch);
+        ScratchVector<uint32_t> idx(nrows, scratch);
+        ScratchVector<uint32_t> n_sel(2, scratch);
+        ScratchVector<uint32_t> counts(2 * (m_nstages + 1), n, scratch);
+        IndexSelector<AboveThreshold> selector(n, stream, scratch);
         record_vram((2 * size + scores.size()) * sizeof(float) +
                     (parent.size() * sizeof(uint32_t)) + selector.bytes());
 
@@ -1116,7 +1143,7 @@ private:
                             SizeType ntrials,
                             uint64_t seed,
                             cudaStream_t stream,
-                            thrust::device_vector<float>& matrix) const {
+                            ScratchVector<float>& matrix) const {
         if (ntrials < 1 || ntrials > (SizeType{1} << 20U)) {
             throw std::invalid_argument(
                 "CudaBankEngine: ntrials must be in [1, 2^20]");
@@ -1124,14 +1151,15 @@ private:
         // Chunks of trials bound the fold buffers and do not change the
         // scores.
         const SizeType chunk = h1_chunk_trials(ntrials);
-        thrust::device_vector<float> folds_a(chunk * m_nbins_padded);
-        thrust::device_vector<float> folds_b(chunk * m_nbins_padded);
+        const auto scratch = scratch_of(*m_pool);
+        ScratchVector<float> folds_a(chunk * m_nbins_padded, scratch);
+        ScratchVector<float> folds_b(chunk * m_nbins_padded, scratch);
         matrix.resize(m_nstages * ntrials);
         record_vram((matrix.size() + (2 * chunk * m_nbins_padded)) *
                     sizeof(float));
         // Nothing is pruned: every row survives.
-        const thrust::device_vector<uint32_t> n_in(
-            2, static_cast<uint32_t>(chunk));
+        const ScratchVector<uint32_t> n_in(2, static_cast<uint32_t>(chunk),
+                                           scratch);
         for (SizeType offset = 0; offset < ntrials; offset += chunk) {
             const TrialBlock trials{
                 .ntrials =
@@ -1157,7 +1185,7 @@ private:
                                  SizeType ntrials,
                                  uint64_t seed) const {
         const CudaStream stream;
-        thrust::device_vector<float> matrix;
+        ScratchVector<float> matrix(scratch_of(*m_pool));
         simulate_h1_device(profile, bias, ntrials, seed, stream, matrix);
         std::vector<float> out(matrix.size());
         download(out.data(), raw(matrix), out.size(), stream);
@@ -1170,7 +1198,8 @@ private:
                                               SizeType ntrials,
                                               uint64_t seed) const {
         auto bank =
-            std::make_unique<DeviceSignalBank>(m_device_id, m_nstages, ntrials);
+            std::make_unique<DeviceSignalBank>(m_device_id, m_nstages, ntrials,
+                                               m_pool);
         const CudaStream stream;
         simulate_h1_device(profile, bias, ntrials, seed, stream,
                            bank->scores());
@@ -1189,7 +1218,7 @@ private:
                 [](float m) { return m > 0.0F; }));
         }
         const CudaStream stream;
-        thrust::device_vector<float> margins;
+        ScratchVector<float> margins(scratch_of(*m_pool));
         h1_margins_device(profile, bias, thresholds, 0.0F, ntrials, seed,
                           stream, margins);
         m_syncs.fetch_add(1, std::memory_order_relaxed);
@@ -1208,20 +1237,21 @@ private:
                            SizeType ntrials,
                            uint64_t seed,
                            cudaStream_t stream,
-                           thrust::device_vector<float>& margins) const {
+                           ScratchVector<float>& margins) const {
         const auto policy    = thrust::cuda::par.on(stream);
         const SizeType chunk = h1_chunk_trials(ntrials);
-        thrust::device_vector<float> folds_a(chunk * m_nbins_padded);
-        thrust::device_vector<float> folds_b(chunk * m_nbins_padded);
-        thrust::device_vector<uint32_t> active_trial(chunk);
-        thrust::device_vector<uint32_t> next_trial(chunk);
-        thrust::device_vector<uint32_t> next_slot(chunk);
-        thrust::device_vector<uint8_t> keep(chunk);
-        thrust::device_vector<uint32_t> n_sel(1);
+        const auto scratch = scratch_of(*m_pool);
+        ScratchVector<float> folds_a(chunk * m_nbins_padded, scratch);
+        ScratchVector<float> folds_b(chunk * m_nbins_padded, scratch);
+        ScratchVector<uint32_t> active_trial(chunk, scratch);
+        ScratchVector<uint32_t> next_trial(chunk, scratch);
+        ScratchVector<uint32_t> next_slot(chunk, scratch);
+        ScratchVector<uint8_t> keep(chunk, scratch);
+        ScratchVector<uint32_t> n_sel(1, scratch);
         margins.resize(ntrials);
         thrust::fill(policy, margins.begin(), margins.end(), FLT_MAX);
         IndexSelector<NonZeroByte> selector(static_cast<uint32_t>(chunk),
-                                            stream);
+                                            stream, scratch);
         record_vram(((2 * chunk * m_nbins_padded) + ntrials) * sizeof(float) +
                     (chunk * ((3 * sizeof(uint32_t)) + 1)) + selector.bytes());
 
@@ -1281,6 +1311,7 @@ private:
     SizeType m_nbins_padded{4};
     SizeType m_wmax{1};
     SignalModel m_signal;
+    std::shared_ptr<ScratchPool> m_pool;
     std::unique_ptr<DeviceData> m_device;
     mutable std::atomic<uint64_t> m_syncs{0};
     mutable std::atomic<uint64_t> m_peak_vram{0};

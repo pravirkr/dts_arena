@@ -565,3 +565,36 @@ def test_trace_improved_returns_paths_beam_and_frontier():
         assert len(p["stage_pd"]) == len(bp)
         assert p["final_pd"] >= 0.01
         assert p["final_cost"] > 0.0
+
+
+def test_descent_report_only_measures_and_audit_is_optional():
+    """Without the report the schedule is the same; the audit is off by default."""
+    prob = dts.ThresholdProblem()
+    prob.branching_pattern = np.array([2, 3, 1, 2, 1, 1, 2, 1], dtype=np.float32)
+    prob.nbins = 32
+    prob.snr_final = 8.0
+    prob.min_pd = 0.3
+    eng = dts.BankEngine(prob, dts.BankConfig())
+
+    def solve(**kw):
+        cfg = dts.DescentConfig()
+        cfg.nsignal, cfg.nbank, cfg.nnoise = 8192, 16384, 4096
+        for key, value in kw.items():
+            setattr(cfg, key, value)
+        return dts.solve_descent(eng, cfg)
+
+    full = solve()
+    assert full["diagnostics"]["audit_ran"] == 0.0
+    assert full["claimed_c"] > 0.0
+
+    bare = solve(report=False)
+    np.testing.assert_array_equal(bare["thresholds"], full["thresholds"])
+    assert bare["claimed_c"] == bare["claimed_cost"] == bare["peak_n"] == 0.0
+    # Pinned at two standard errors above the target.
+    assert bare["claimed_pd"] >= 0.3
+    assert bare["claimed_pd"] == pytest.approx(full["claimed_pd"], abs=0.02)
+    assert bare["delivery"] == "met"
+
+    audited = solve(audit=True)
+    if audited["diagnostics"]["audit_accepted"] == 0.0:
+        np.testing.assert_array_equal(audited["thresholds"], full["thresholds"])
