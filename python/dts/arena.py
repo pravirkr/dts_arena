@@ -33,6 +33,7 @@ from . import (
     solve_descent,
     solve_determine,
     solve_dp1d,
+    solve_dp_fstat,
     solve_improved,
     solve_legacy,
     solve_robust,
@@ -57,10 +58,11 @@ SCORE_ARMS: dict[str, ScoreArm] = {
     "oup4-0.78": ScoreArm("boxcar_wlse_oup4", tau_scale=0.78),
     "tuned-0.78": ScoreArm("boxcar_wlse_oup4", tau_scale=0.78, weights="C"),
     "gaussian_1d": ScoreArm("gaussian_1d"),
+    "fstat": ScoreArm("fstat"),
 }
 # Noise trials of every pinned cost.
 PIN_SEED = 0xA4E0A003
-_SCALAR_MODES = ("gaussian_1d",)
+_SCALAR_MODES = ("gaussian_1d", "fstat")
 
 
 def run_single_solver(
@@ -124,6 +126,9 @@ def run_single_solver(
 
     if solver == "dp1d":
         return solve_dp1d(engine, Dp1DConfig())
+
+    if solver == "dp_fstat":
+        return solve_dp_fstat(engine)
 
     if solver == "markov":
         return markov.solve_markov_yardstick(
@@ -191,7 +196,7 @@ def run_solver_comparison(
     - ``max_l_over_l0``: worst ratio of C / Pd over the 7 shapes;
     - ``ep_gpu_rel``, ``ep_cpu_rel``: predicted EP search wall-clock ratio.
 
-    The shape columns are None for the one-bin score modes.
+    The shape columns are None for the score modes without a pulse.
     """
     if solvers is None:
         solvers = ["descent", "shared", "robust", "improved", "improved_cal"]

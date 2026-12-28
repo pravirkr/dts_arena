@@ -118,6 +118,7 @@ set(DTS_CORE_SOURCES
   src/solvers/descent_starts.cpp
   src/solvers/solver_descent.cpp
   src/solvers/solver_dp1d.cpp
+  src/solvers/solver_dp_fstat.cpp
 )
 
 if(DTS_ENABLE_CUDA)

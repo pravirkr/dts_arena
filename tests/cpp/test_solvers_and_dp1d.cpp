@@ -39,6 +39,28 @@ TEST_CASE("dp1d exact 1D backward distributional DP matches MC and respects lowe
     REQUIRE(rep.real_c == Approx(dp_res.claimed_c).epsilon(0.05));
 }
 
+TEST_CASE("dp_fstat computes the C and Pd of fresh trials", "[solvers][fstat]") {
+    dts::ThresholdProblem prob;
+    prob.branching_pattern = {2.0F, 3.0F, 1.5F, 2.0F, 1.0F, 1.0F, 2.5F, 1.0F};
+    prob.snr_final         = 7.0F;
+    prob.min_pd            = 0.25F;
+    prob.score_mode        = dts::ScoreMode::kFstat;
+
+    auto bank      = dts::make_bank_cpu(prob, {.exec = dts::Exec::kCpu, .nthreads = 2});
+    const auto res = dts::solve_dp_fstat(*bank);
+    REQUIRE(res.thresholds.size() == prob.nstages());
+    REQUIRE(res.claimed_pd == Approx(0.25).margin(1e-5));
+
+    dts::FreshBankEvaluator ev(*bank, {.n_h0 = 65536, .n_h1 = 65536, .seed = 9999ULL});
+    const auto rep = ev.evaluate(res.thresholds, res.claimed_c, res.claimed_pd);
+    REQUIRE(rep.real_pd == Approx(res.claimed_pd).margin(0.008));
+    REQUIRE(rep.real_c == Approx(res.claimed_c).epsilon(0.03));
+
+    prob.score_mode = dts::ScoreMode::kGaussian1D;
+    const auto one  = dts::make_bank_cpu(prob);
+    REQUIRE_THROWS_AS(dts::solve_dp_fstat(*one), std::invalid_argument);
+}
+
 TEST_CASE("All solvers (descent, shared, robust, improved, legacy, determine) run cleanly on seg8",
           "[solvers]") {
     dts::ThresholdProblem prob;

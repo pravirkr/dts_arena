@@ -37,6 +37,7 @@ CpuTrials::CpuTrials(const ThresholdProblem& problem)
       m_nstages(problem.nstages()) {
     if (!is_pulsar_mode(m_mode)) {
         m_signal = make_scalar_model(problem);
+        m_nbins  = m_signal.profile.size();
         return;
     }
     m_nbins  = problem.nbins;
@@ -116,6 +117,14 @@ void CpuTrials::score_stage(std::span<const float> folds,
         }
         break;
     }
+    case ScoreMode::kFstat:
+        for (SizeType i = 0; i < nprofiles; ++i) {
+            const float* x = folds.data() + (4 * i);
+            scores[i]      = std::sqrt((x[0] * x[0]) + (x[1] * x[1]) +
+                                       (x[2] * x[2]) + (x[3] * x[3])) /
+                        sd;
+        }
+        break;
     }
 }
 

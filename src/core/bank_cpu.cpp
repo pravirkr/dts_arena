@@ -661,6 +661,10 @@ bool cuda_available() noexcept { return true; }
 std::unique_ptr<BankEngine> make_bank_engine(const ThresholdProblem& problem,
                                              const BankConfig& config) {
     if (config.exec == Exec::kCuda) {
+        if (problem.score_mode == ScoreMode::kFstat) {
+            throw std::invalid_argument(
+                "make_bank_engine: score_mode 'fstat' runs on the CPU only");
+        }
         return make_bank_cuda(problem, config);
     }
     return make_bank_cpu(problem, config);
