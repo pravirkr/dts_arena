@@ -79,7 +79,7 @@ Run on `prod_127`, 64 bins, S/N 10 (`2^18` fresh noise and signal trials, 8 seed
 
 ## Score modes
 
-All arms run `descent` (`pin`, Pd 0.1) on `prod_127` across 14 white-noise regimes (`N = 64, 256`; `S/N = 7.5, 10`; `wtsp = 1.5, 1.2`; narrow/wide duty-cycle sweeps) and 4 red-noise regimes. **EP GPU** and **EP CPU** are predicted search wall-clock ratios from the `dts.ep_wallclock` model, not measured end-to-end EP runs.
+All arms run `descent` (`pin`, Pd 0.1) on `prod_127` across 14 white-noise regimes (`N = 64, 256`; `S/N = 7.5, 10`; `wtsp = 1.5, 1.2`; `ducy_max = 0.2, 0.8`; and narrow reference `ref_ducy = 0.02`) and 4 red-noise regimes. In the `ref_ducy = 0.02` regime every rule's schedule is redesigned for the narrow reference pulse (with `tuned-0.78` weights unchanged), whereas evaluating the `ref_ducy = 0.10` schedule on a 0.02 pulse is the `nar02` shape of the main rows. **EP GPU** and **EP CPU** are predicted search wall-clock ratios from the `dts.ep_wallclock` model, not measured end-to-end EP runs.
 
 ![Score modes, 7-morphology Call7, EP wall-clock model, and red noise](figures/scorers_wlse.png)
 

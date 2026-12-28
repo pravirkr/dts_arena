@@ -65,7 +65,18 @@ $$S_s = M_{\max} + \frac{1}{\tau_s} \log \sum_w \pi_w\, e^{\tau_s (M_w - M_{\max
 between widths set the priors: with ρ the correlation of two nested circular
 boxcars, `oup4` uses the row sums of the inverse of the matrix ρ⁴, and `ush6` the
 inverse row sums of ρ⁶. `wlse_priors` replaces them. The arm `tuned-0.78` uses
-the weights in `data/wlse_weights.json` with κ = 0.78.
+column `C` of `data/wlse_weights.json` with κ = 0.78.
+
+Those tuned weights were fitted separately per `(N, S/N)` on `N ∈ {64, 256}`,
+`S/N ∈ {7.5, 10}`, and `wtsp = 1.5` across the seven pulse shapes below. Widths
+were grouped into four blocks (lower edges 1, 2, 3, 8 bins at `N = 64`; 1, 2, 6,
+29 at `N = 256`) and updated three times multiplicatively (8,192 fresh signal
+trials per shape per update), moving weight toward the binding shape. For other
+width banks, `dts.morphologies.load_wlse_weights` interpolates the frozen weights
+in log-odds duty cycle. The 8-seed audit uses independent Monte Carlo
+realisations, but the `(N, S/N, wtsp = 1.5)` regimes are in-sample on the shapes
+and width grid; only other width banks (`wtsp = 1.2`, `ducy_max = 0.2` or `0.8`),
+narrow reference pulses (`ref_ducy = 0.02`), and other trees are out-of-sample.
 
 Power-law noise left in the segments is modelled by `red_noise_alpha` and
 `red_noise_q`: the power at harmonic k is 1 + q k^(-α).
@@ -211,15 +222,17 @@ simulates new trials: 2^19 for noise and 2^18 for signal in the full benchmark.
 | binder | the shape that sets that shift |
 | maxL/L0 | worst ratio of C / Pd over the seven shapes, at Pd = `min_pd` on the design pulse |
 
-The shapes are `ref10` (width 0.10 of a period at a tenth of the maximum),
-`nar02` (0.02), `del1` (one bin), `wid28` (0.28), `wid45` (0.45), `dblS` (two
-equal peaks half a period apart) and `dblA` (two unequal peaks). Each has the
-same final boxcar S/N. A score mode can lower C on the design pulse by giving up
-other shapes, which `Call7` exposes.
+The seven shapes (`standard_7_morphologies` in `src/core/evaluator.cpp`) are
+bin-integrated wrapped Gaussians `ref10` (FWTM 0.10 of a period), `nar02`
+(0.02), `wid28` (0.28), and `wid45` (0.45); the single-bin impulse `del1`;
+`dblS` (two equal-amplitude Gaussians, FWTM 0.08, separation 0.50 turns); and
+`dblA` (two Gaussians, FWTM 0.06 and 0.10, separation 0.25 turns, amplitude
+ratio 0.7). Each is scaled to the same noise-free final boxcar S/N. A score mode
+can lower C on the design pulse by giving up other shapes, which `Call7` exposes.
 
 The arms of one seed share all grading trials. A small change of a threshold
-still reshuffles the resampled noise, so a ratio keeps some scatter; the tables
-give its standard error over the seeds.
+still reshuffles the resampled noise, so a ratio keeps some scatter; the summary
+JSON and figures give its standard error over the seeds.
 
 `dts.ep_wallclock` turns the nodes scored per stage into a predicted ratio of
 search wall-clock. It uses GPU kernel times per node, measured as linear functions
