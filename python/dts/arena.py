@@ -205,7 +205,7 @@ def run_solver_comparison(
     if unknown:
         raise ValueError(f"Unknown score modes {unknown}. Available: {list(SCORE_ARMS)}")
     if len(modes) > 1 and any(m in _SCALAR_MODES for m in modes):
-        raise ValueError("One-bin score modes have another signal: run them alone")
+        raise ValueError("Score modes without a pulse have another signal: run them alone")
 
     bp, snr_final = _load_pattern(pattern_id, snr_final)
     rows: list[dict[str, Any]] = []

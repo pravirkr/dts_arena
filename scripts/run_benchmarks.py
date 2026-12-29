@@ -3,7 +3,7 @@
 
   A  every solver on production, short, chained and adversarial trees
   B  score modes on seven pulse shapes (CUDA descent, prod_127)
-  C  gaussian_1d against its exact optimum
+  C  gaussian_1d and fstat against their exact optima
   D  scripts/verify_against_loki.py on the CPU and on CUDA
 
 Every schedule is graded on fresh trials, at its own Pd and again after a common
@@ -186,7 +186,7 @@ def solve(name: str, engine: dts.BankEngine, nthreads: int, quick: bool) -> dict
 
 
 def run_solver(p: dict[str, Any], seeds: list[int], mode: Mode) -> Iterable[dict[str, Any]]:
-    """Suites A and C (gaussian_1d): one solver at one point."""
+    """Suites A and C (gaussian_1d, fstat): one solver at one point."""
     at = (p["pattern"], p["nbins"], p["snr_final"])
     policy = "free" if p["solver"] == "descent_free" else "pin"
     judge = make_engine(*at, judge_exec(), arm=p["arm"])
@@ -392,6 +392,10 @@ def suite_c(mode: Mode) -> list[Job]:
     points += [(f"{k}_burst_127", snr) for k in ("early", "late") for snr in (6.0, 10.0)]
     if mode.name == "quick":
         points = [("late_burst_127", 6.0)]
+    domains = (
+        ("gaussian_1d", ("descent", "dp1d")),
+        ("fstat", ("descent", "dp_fstat")),
+    )
     return [
         Job(
             "solver",
@@ -401,7 +405,7 @@ def suite_c(mode: Mode) -> list[Job]:
                 "nbins": 64,
                 "snr_final": snr,
                 "solver": solver,
-                "arm": "gaussian_1d",
+                "arm": arm,
                 "exec": "cpu",
                 "nthreads": 1,
             },
@@ -410,8 +414,9 @@ def suite_c(mode: Mode) -> list[Job]:
             2.0,
             30.0,
         )
+        for arm, solvers in domains
         for pattern, snr in points
-        for solver in ("descent", "dp1d")
+        for solver in solvers
     ]
 
 
@@ -653,28 +658,33 @@ def summarize_b(done: list[tuple[Job, dict[str, Any]]], mode: Mode) -> dict[str,
 
 
 def summarize_c(done: list[tuple[Job, dict[str, Any]]]) -> dict[str, Any]:
-    scalar: dict[tuple[str, float], dict[str, list[dict[str, Any]]]] = {}
+    exact_for = {"gaussian_1d": "dp1d", "fstat": "dp_fstat"}
+    by_arm: dict[str, dict[tuple[str, float], dict[str, list[dict[str, Any]]]]] = {}
     for job, data in done:
         p = job.params
-        group = scalar.setdefault((p["pattern"], p["snr_final"]), {})
+        group = by_arm.setdefault(p["arm"], {}).setdefault((p["pattern"], p["snr_final"]), {})
         group.setdefault(p["solver"], []).extend(data["rows"])
-    g_rows = []
-    for (pattern, snr), arms in scalar.items():
-        exact = arms["dp1d"][0]["claimed_c"]
-        row: dict[str, Any] = {"pattern": pattern, "snr_final": snr, "c_exact": exact}
-        for solver, rows in arms.items():
-            ratio = [r["eq_c"] / exact for r in rows]
-            row |= {
-                f"{solver}_ratio": gmean(ratio),
-                f"{solver}_ratio_se": rel_se(ratio),
-                f"{solver}_pd_min": min(r["real_pd"] for r in rows),
-                f"{solver}_pd_max": max(r["real_pd"] for r in rows),
-            }
-        paired = {r["seed"]: r["eq_c"] for r in arms["dp1d"]}
-        ratio = [r["eq_c"] / paired[r["seed"]] for r in arms["descent"]]
-        row |= {"paired_ratio": gmean(ratio), "paired_ratio_se": rel_se(ratio)}
-        g_rows.append(row)
-    return {"gaussian_1d": g_rows}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for arm, points in by_arm.items():
+        exact_solver = exact_for[arm]
+        arm_rows = []
+        for (pattern, snr), arms in points.items():
+            exact = arms[exact_solver][0]["claimed_c"]
+            row: dict[str, Any] = {"pattern": pattern, "snr_final": snr, "c_exact": exact}
+            for solver, rows in arms.items():
+                ratio = [r["eq_c"] / exact for r in rows]
+                row |= {
+                    f"{solver}_ratio": gmean(ratio),
+                    f"{solver}_ratio_se": rel_se(ratio),
+                    f"{solver}_pd_min": min(r["real_pd"] for r in rows),
+                    f"{solver}_pd_max": max(r["real_pd"] for r in rows),
+                }
+            paired = {r["seed"]: r["eq_c"] for r in arms[exact_solver]}
+            ratio = [r["eq_c"] / paired[r["seed"]] for r in arms["descent"]]
+            row |= {"paired_ratio": gmean(ratio), "paired_ratio_se": rel_se(ratio)}
+            arm_rows.append(row)
+        out[arm] = arm_rows
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -880,22 +890,28 @@ def make_tables(s: dict[str, Any]) -> dict[str, str]:
                 ],
             )
     if "C" in suites:
-        t["C-gaussian"] = table(
-            ["Pattern", "S/N", "Exact C*", "`dp1d` C/C*", "`descent` C/C*"]
-            + ["`descent` / `dp1d`, same trials", "`descent` Pd"],
-            [
+        for arm, key, exact_solver in (
+            ("gaussian_1d", "C-gaussian", "dp1d"),
+            ("fstat", "C-fstat", "dp_fstat"),
+        ):
+            if arm not in suites["C"]:
+                continue
+            t[key] = table(
+                ["Pattern", "S/N", "Exact C*", f"`{exact_solver}` C/C*", "`descent` C/C*"]
+                + [f"`descent` / `{exact_solver}`, same trials", "`descent` Pd"],
                 [
-                    f"`{r['pattern']}`",
-                    num(r["snr_final"], ".1f"),
-                    big(r["c_exact"]),
-                    pm(r["dp1d_ratio"], r["dp1d_ratio_se"]),
-                    pm(r["descent_ratio"], r["descent_ratio_se"]),
-                    pm(r["paired_ratio"], r["paired_ratio_se"]),
-                    f"{r['descent_pd_min']:.3f}–{r['descent_pd_max']:.3f}",
-                ]
-                for r in suites["C"]["gaussian_1d"]
-            ],
-        )
+                    [
+                        f"`{r['pattern']}`",
+                        num(r["snr_final"], ".1f"),
+                        big(r["c_exact"]),
+                        pm(r[f"{exact_solver}_ratio"], r[f"{exact_solver}_ratio_se"]),
+                        pm(r["descent_ratio"], r["descent_ratio_se"]),
+                        pm(r["paired_ratio"], r["paired_ratio_se"]),
+                        f"{r['descent_pd_min']:.3f}–{r['descent_pd_max']:.3f}",
+                    ]
+                    for r in suites["C"][arm]
+                ],
+            )
     if "D" in suites:
         rows = suites["D"]["rows"]
         cases = [r for r in rows if r["check"] == "descent"]

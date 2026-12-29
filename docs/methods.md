@@ -54,7 +54,7 @@ score mode, optional red noise and the seed.
 | `boxcar_wlse_oup4` | the maximum over phase per width, then a weighted log-sum-exp over widths |
 | `boxcar_wlse_ush6` | the same with another width prior |
 | `gaussian_1d` | one Gaussian random walk, a single known template |
-| `fstat` | √(2F) of a continuous wave: the length of a Gaussian random walk in four dimensions (CPU only) |
+| `fstat` | √(2F) of a coherent continuous-wave search: the length of a Gaussian random walk in four dimensions |
 
 The width-marginalised score (WLSE) keeps the boxcar scan and replaces only the
 last reduction. With M_w the best S/N of width w and M_max the best of all,
@@ -196,11 +196,13 @@ every price λ in about a millisecond. It serves three purposes:
 
 ### `dp_fstat`
 
-Searches for continuous gravitational waves score a template by the F-statistic. If
-every segment sees the same mix of the two polarisations, the sum over n segments is
-a random walk x in four dimensions with a drift of unknown direction, and its score
-is √(2F) = |x| / √n. `snr_final`² is the 2F of the signal without noise, so that the
-mean of 2F after the last segment is `snr_final`² + 4.
+Searches for continuous gravitational waves score a template by the F-statistic.
+Under coherent accumulation across segments that each see the same mix of the two
+polarisations, the sum over n segments is a random walk x in four dimensions with a
+drift of unknown direction, and its score is √(2F) = |x| / √n (distinct from
+semi-coherent stacking of per-segment 2F values, which grows in degrees of freedom).
+`snr_final`² is the 2F of the signal without noise, so that the mean of 2F after the
+last segment is `snr_final`² + 4.
 
 Two properties make backward induction exact for all schedules that cut on this
 score. In noise the length is a Markov chain with a known transition density, a

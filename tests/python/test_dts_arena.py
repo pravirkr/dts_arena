@@ -375,8 +375,10 @@ def test_arena_compares_score_modes():
         assert (row["ep_gpu_rel"] is None) == (row["score_mode"] == "double_boxcar_glrt")
     # determine follows min_pd
     assert rows[1]["real_pd"] == pytest.approx(0.25, abs=0.08)
-    with pytest.raises(ValueError, match="One-bin"):
+    with pytest.raises(ValueError, match="without a pulse"):
         arena.run_solver_comparison(score_modes=["boxcar_glrt", "gaussian_1d"])
+    with pytest.raises(ValueError, match="without a pulse"):
+        arena.run_solver_comparison(score_modes=["boxcar_glrt", "fstat"])
 
 
 def test_double_profile_and_custom_shapes():
@@ -621,11 +623,20 @@ def test_dp_fstat_is_the_exact_optimum_of_fstat():
 
 
 def test_dp_fstat_edges():
-    # A loud signal in few segments, a low Pd, and a free last stage
-    loud = _engine([3.0, 3.0, 3.0], score_mode="fstat", snr_final=15.0, min_pd=0.5)
-    res = dts.solve_dp_fstat(loud)
-    real = loud.evaluate(res["thresholds"], n_h0=1024, n_h1=1 << 17, seed=2)
-    assert real["real_pd"] == pytest.approx(0.5, abs=0.006)
+    # A loud signal in few segments, low and moderate Pd, and a free last stage
+    for snr, target in ((15.0, 0.5), (15.0, 0.1), (20.0, 0.1)):
+        loud = _engine([3.0, 3.0, 3.0], score_mode="fstat", snr_final=snr, min_pd=target)
+        res = dts.solve_dp_fstat(loud)
+        assert res["claimed_pd"] == pytest.approx(target, abs=1e-5)
+        real = loud.evaluate(res["thresholds"], n_h0=1024, n_h1=1 << 17, seed=2)
+        assert real["real_pd"] == pytest.approx(target, abs=0.006)
+    # Deep tree at the snr_final = 22 ceiling (tests normalized backward worth)
+    prod_bp = dts.branching.get_pattern("prod_127")
+    for target in (0.1, 0.9):
+        deep = _engine(prod_bp, score_mode="fstat", snr_final=22.0, min_pd=target)
+        res = dts.solve_dp_fstat(deep)
+        assert res["claimed_pd"] == pytest.approx(target, abs=1e-5)
+        assert np.all(np.isfinite(res["thresholds"]))
     open_end = _engine([3.0], score_mode="fstat", w_terminal=0.0)
     assert dts.solve_dp_fstat(open_end)["claimed_pd"] == pytest.approx(1.0, abs=1e-5)
     # Policy "free": no schedule with another Pd has a lower C / Pd

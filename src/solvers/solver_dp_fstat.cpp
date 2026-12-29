@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <functional>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -92,8 +91,12 @@ public:
             m_ratio[i] =
                 std::exp((snr * u) - (0.5 * snr * snr)) * scaled_bessel(snr * u);
         }
-        m_children = std::accumulate(m_branching.begin(), m_branching.end(),
-                                     1.0, std::multiplies<>());
+        m_log_cumul.resize(m_nstages);
+        double log_acc = 0.0;
+        for (SizeType s = 0; s < m_nstages; ++s) {
+            log_acc += std::log(m_branching[s]);
+            m_log_cumul[s] = log_acc;
+        }
         m_steps.resize(m_nstages);
         for (SizeType s = 0; s < m_nstages; ++s) {
             m_steps[s] = make_transition(s);
@@ -116,8 +119,24 @@ public:
 
     /// Log prices at which nothing and everything is kept.
     [[nodiscard]] std::pair<double, double> price_range() const {
-        return {-50.0, std::log(2.0 * m_children * std::max(m_w_terminal, 1.0)) -
-                           std::log(m_ratio.front())};
+        double log_lo_charge =
+            m_log_cumul.back() +
+            (m_w_terminal > 0.0 ? std::log(m_w_terminal) : 0.0);
+        if (m_nstages > 1) {
+            log_lo_charge = std::max(log_lo_charge, m_log_cumul.back());
+        }
+        const double lo = log_lo_charge - std::log(m_ratio.back()) - 2.0;
+
+        double log_hi_charge =
+            m_log_cumul.back() + std::log(std::max(m_w_terminal, 1.0));
+        for (SizeType s = 0; s + 1 < m_nstages; ++s) {
+            log_hi_charge = std::max(log_hi_charge, m_log_cumul[s]);
+        }
+        const double hi =
+            log_hi_charge +
+            std::log(2.0 * static_cast<double>(m_nstages + 1)) -
+            std::log(m_ratio.front());
+        return {lo, hi};
     }
 
 private:
@@ -147,17 +166,24 @@ private:
         return tr;
     }
 
-    /// Worth of a node, in nodes to score, from the last stage to the first:
-    /// what its signals bring at this price less what its children cost. A
+    /// Normalized worth hat_W_s = (A_s / lambda) * W_s from the last stage to
+    /// the first, where A_s = prod_{j<=s} B_j. Scaling by A_s / lambda keeps
+    /// max(hat_W_s, 0) <= max(m_ratio) at every stage without overflow. A
     /// threshold lies where the worth is 0.
     [[nodiscard]] std::vector<double> backward(double log_price) const {
-        const SizeType n   = m_score.size();
-        const double price = std::exp(log_price) / m_children;
+        const SizeType n = m_score.size();
+        const double log_cap = std::log(m_ratio.back()) + 4.0;
+        const double term_charge =
+            m_w_terminal > 0.0
+                ? std::exp(std::min(m_log_cumul.back() + std::log(m_w_terminal) -
+                                        log_price,
+                                    log_cap))
+                : 0.0;
         std::vector<double> gamma(m_nstages);
         std::vector<double> worth(n);
         std::vector<double> before(n);
         for (SizeType i = 0; i < n; ++i) {
-            worth[i] = (price * m_ratio[i]) - m_w_terminal;
+            worth[i] = m_ratio[i] - term_charge;
         }
         for (SizeType s = m_nstages; s-- > 0;) {
             const auto it = std::ranges::find_if(
@@ -169,7 +195,12 @@ private:
                 gamma[s] = m_score[i] -
                            (m_cell * worth[i] / (worth[i] - worth[i - 1]));
             }
+            if (s == 0) {
+                break;
+            }
             std::fill(worth.begin(), it, 0.0);
+            const double stage_charge =
+                std::exp(std::min(m_log_cumul[s] - log_price, log_cap));
             const auto& tr = m_steps[s];
             for (SizeType j = 0; j < n; ++j) {
                 const double* p = tr.probs.data() + (j * tr.width);
@@ -178,26 +209,29 @@ private:
                 for (SizeType k = 0; k < tr.width; ++k) {
                     mean += p[k] * w[k];
                 }
-                before[j] = m_branching[s] * (mean - 1.0);
+                before[j] = mean - stage_charge;
             }
             worth.swap(before);
         }
         return gamma;
     }
 
-    /// C and Pd of a schedule, from the noise kept in every cell.
+    /// C and Pd of a schedule, propagating unit-mass noise densities and
+    /// tracking log survival probability separately to avoid overflow on deep
+    /// trees.
     void forward(Path& path) const {
         const SizeType n          = m_score.size();
         std::vector<double> noise = m_first_noise;
         std::vector<double> after(n);
-        double nodes = 1.0;
-        path.cost    = 1.0;
+        double log_prob = 0.0;
+        double nodes    = 1.0;
+        path.cost       = 1.0;
         for (SizeType s = 0; s < m_nstages; ++s) {
             path.cost += nodes * m_branching[s];
             std::ranges::fill(after, 0.0);
             const auto& tr = m_steps[s];
             for (SizeType i = 0; i < n; ++i) {
-                const double a  = noise[i] * m_branching[s];
+                const double a  = noise[i];
                 const double* p = tr.probs.data() + (i * tr.width);
                 double* to      = after.data() + tr.first[i];
                 for (SizeType k = 0; k < tr.width; ++k) {
@@ -210,12 +244,23 @@ private:
             for (SizeType i = 0; i < n; ++i) {
                 noise[i] *= std::clamp(static_cast<double>(i + 1) - edge, 0.0, 1.0);
             }
-            nodes = std::accumulate(noise.begin(), noise.end(), 0.0);
+            const double surv = std::accumulate(noise.begin(), noise.end(), 0.0);
+            if (surv <= 0.0) {
+                nodes   = 0.0;
+                path.pd = 0.0;
+                return;
+            }
+            const double inv_surv = 1.0 / surv;
+            for (double& v : noise) {
+                v *= inv_surv;
+            }
+            log_prob += std::log(surv);
+            nodes = std::exp(log_prob + m_log_cumul[s]);
         }
         path.cost += m_w_terminal * nodes;
-        path.pd = std::inner_product(noise.begin(), noise.end(),
-                                     m_ratio.begin(), 0.0) /
-                  m_children;
+        const double dot =
+            std::inner_product(noise.begin(), noise.end(), m_ratio.begin(), 0.0);
+        path.pd = dot > 0.0 ? std::exp(log_prob + std::log(dot)) : 0.0;
     }
 
     SizeType m_nstages;
@@ -223,7 +268,7 @@ private:
     double m_w_terminal;
     double m_drift{0.0}; ///< of the signal per segment, in noise units
     double m_cell{0.0};
-    double m_children{1.0};
+    std::vector<double> m_log_cumul;
     std::vector<double> m_score;
     std::vector<double> m_first_noise;
     std::vector<double> m_ratio;
@@ -253,50 +298,72 @@ SolverResult solve_dp_fstat(const BankEngine& engine) {
         const double q = std::clamp(p, 1e-15, 1.0 - 1e-15);
         return std::log(q / (1.0 - q));
     };
-    auto [lo, hi]    = chain.price_range();
-    double f_lo      = logit(0.0) - logit(target);
-    double f_hi      = logit(1.0) - logit(target);
     double log_price = 0.0;
     FstatChain::Path path;
-    int side = 0;
-    for (int it = 0; it < 100; ++it) {
-        // Halve while an end is still saturated.
-        const bool saturated = std::abs(f_lo) > 12.0 || std::abs(f_hi) > 12.0;
-        log_price = saturated ? 0.5 * (lo + hi)
-                              : ((lo * f_hi) - (hi * f_lo)) / (f_hi - f_lo);
-        path = chain.best(log_price);
+    if (prob.nstages() == 1 && static_cast<double>(prob.w_terminal) == 0.0) {
+        // One free stage: nothing is cut and every trial passes.
+        path.thresholds = {0.0};
+        path.cost       = 1.0 + static_cast<double>(prob.branching_pattern[0]);
+        path.pd         = 1.0;
+    } else {
+        auto [lo, hi] = chain.price_range();
+        auto p_lo     = chain.best(lo);
         ++evaluations;
-        const double f = logit(path.pd) - logit(target);
-        if (std::abs(path.pd - target) < 1e-6 * target || hi - lo < 1e-9) {
-            break;
+        while (p_lo.pd > target && lo > -2000.0) {
+            lo -= 50.0;
+            p_lo = chain.best(lo);
+            ++evaluations;
         }
-        if (f < 0.0) {
-            lo   = log_price;
-            f_lo = f;
-            if (side == -1) {
-                f_hi *= 0.5;
-            }
-            side = -1;
-        } else {
-            hi   = log_price;
-            f_hi = f;
-            if (side == 1) {
-                f_lo *= 0.5;
-            }
-            side = 1;
+        auto p_hi = chain.best(hi);
+        ++evaluations;
+        while (p_hi.pd < target && hi < 2000.0) {
+            hi += 50.0;
+            p_hi = chain.best(hi);
+            ++evaluations;
         }
-    }
-    if (prob.pd_policy == PdPolicy::kFree) {
-        // The least C / Pd is where the price equals it (Dinkelbach). At a
-        // price already above it, Pd = min_pd binds.
-        double ratio = std::log(path.cost / path.pd);
-        if (ratio > log_price) {
-            for (int it = 0; it < 50 && std::abs(ratio - log_price) > 1e-9;
-                 ++it) {
-                log_price = ratio;
-                path      = chain.best(log_price);
-                ratio     = std::log(path.cost / path.pd);
-                ++evaluations;
+        double f_lo = logit(p_lo.pd) - logit(target);
+        double f_hi = logit(p_hi.pd) - logit(target);
+        int side    = 0;
+        for (int it = 0; it < 100; ++it) {
+            // Halve while an end is still saturated.
+            const bool saturated =
+                std::abs(f_lo) > 12.0 || std::abs(f_hi) > 12.0;
+            log_price = saturated ? 0.5 * (lo + hi)
+                                  : ((lo * f_hi) - (hi * f_lo)) / (f_hi - f_lo);
+            path      = chain.best(log_price);
+            ++evaluations;
+            const double f = logit(path.pd) - logit(target);
+            if (std::abs(path.pd - target) < 1e-6 * target || hi - lo < 1e-9) {
+                break;
+            }
+            if (f < 0.0) {
+                lo   = log_price;
+                f_lo = f;
+                if (side == -1) {
+                    f_hi *= 0.5;
+                }
+                side = -1;
+            } else {
+                hi   = log_price;
+                f_hi = f;
+                if (side == 1) {
+                    f_lo *= 0.5;
+                }
+                side = 1;
+            }
+        }
+        if (prob.pd_policy == PdPolicy::kFree && path.pd > 0.0) {
+            // The least C / Pd is where the price equals it (Dinkelbach). At a
+            // price already above it, Pd = min_pd binds.
+            double ratio = std::log(path.cost / path.pd);
+            if (ratio > log_price) {
+                for (int it = 0; it < 50 && std::abs(ratio - log_price) > 1e-9;
+                     ++it) {
+                    log_price = ratio;
+                    path      = chain.best(log_price);
+                    ratio     = std::log(path.cost / path.pd);
+                    ++evaluations;
+                }
             }
         }
     }

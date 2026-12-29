@@ -10,6 +10,7 @@
  *   - GenericScorer<MAX_BINS, kWlse, kSfuExp>: any nbins <= MAX_BINS and
  *     pulsar score; a whole warp per trial from 128 bins on;
  *   - ScalarScorer: the one-bin mode gaussian_1d.
+ *   - FstatScorer: the four-bin continuous-wave mode fstat.
  * They are compiled in scorers_{reg,generic}.cu; the engine reaches them only
  * through ScorerLaunch.
  */
@@ -578,6 +579,27 @@ struct ScalarScorer {
     }
 };
 
+/// fstat: sqrt(2F) = |x| / sqrt(n) of a 4-float row.
+struct FstatScorer {
+    static constexpr bool kHasWarpRun = false;
+
+    __device__ __forceinline__ static float
+    run(const float* __restrict__ in_row,
+        float* __restrict__ out_row,
+        float branch_scale,
+        const TrialKey& key,
+        const TrialSimParams& p) {
+        const float4 z  = key.stream(p).next4();
+        const float4 in = *reinterpret_cast<const float4*>(in_row);
+        const float4 x  = make_float4(in.x + z.x + branch_scale, in.y + z.y,
+                                      in.z + z.z, in.w + z.w);
+        *reinterpret_cast<float4*>(out_row) = x;
+        const float s2 =
+            fmaf(x.x, x.x, fmaf(x.y, x.y, fmaf(x.z, x.z, x.w * x.w)));
+        return sqrtf(s2) * __frsqrt_rn(p.nseg);
+    }
+};
+
 // Calls f.template operator()<Scorer>() with the fastest scorer that covers
 // the problem.
 template <typename F>
@@ -589,6 +611,9 @@ void dispatch_scorer(ScoreMode mode,
                      F&& f) {
     if (mode == ScoreMode::kGaussian1D) {
         return f.template operator()<ScalarScorer>();
+    }
+    if (mode == ScoreMode::kFstat) {
+        return f.template operator()<FstatScorer>();
     }
     // The smallest GenericScorer that holds the padded fold.
     const auto generic = [&]<bool kWlse, bool kSfu>() {
@@ -862,6 +887,7 @@ extern template struct ScorerLaunch<RegScorer<128, 32>>;
 extern template struct ScorerLaunch<RegScorer<128, 64>>;
 
 extern template struct ScorerLaunch<ScalarScorer>;
+extern template struct ScorerLaunch<FstatScorer>;
 
 extern template struct ScorerLaunch<GenericScorer<32>>;
 extern template struct ScorerLaunch<GenericScorer<64>>;

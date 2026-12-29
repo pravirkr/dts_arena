@@ -621,9 +621,9 @@ public:
           m_nstages(prob.nstages()),
           m_pool(std::make_shared<ScratchPool>(cfg.device_id)) {
         const bool pulsar = is_pulsar_mode(prob.score_mode);
-        m_nbins           = pulsar ? prob.nbins : 1;
-        m_nbins_padded    = (m_nbins + 3U) & ~SizeType{3};
         m_signal = pulsar ? make_signal_model(prob) : make_scalar_model(prob);
+        m_nbins           = pulsar ? prob.nbins : m_signal.profile.size();
+        m_nbins_padded    = (m_nbins + 3U) & ~SizeType{3};
         BoxTables boxes;
         if (pulsar) {
             boxes =

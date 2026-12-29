@@ -10,5 +10,6 @@ template struct ScorerLaunch<RegScorer<128, 32>>;
 template struct ScorerLaunch<RegScorer<128, 64>>;
 
 template struct ScorerLaunch<ScalarScorer>;
+template struct ScorerLaunch<FstatScorer>;
 
 } // namespace dts::cuda
