@@ -375,8 +375,10 @@ def test_arena_compares_score_modes():
         assert (row["ep_gpu_rel"] is None) == (row["score_mode"] == "double_boxcar_glrt")
     # determine follows min_pd
     assert rows[1]["real_pd"] == pytest.approx(0.25, abs=0.08)
-    with pytest.raises(ValueError, match="One-bin"):
+    with pytest.raises(ValueError, match="without a pulse"):
         arena.run_solver_comparison(score_modes=["boxcar_glrt", "gaussian_1d"])
+    with pytest.raises(ValueError, match="without a pulse"):
+        arena.run_solver_comparison(score_modes=["boxcar_glrt", "fstat"])
 
 
 def test_double_profile_and_custom_shapes():
@@ -598,3 +600,58 @@ def test_descent_report_only_measures_and_audit_is_optional():
     audited = solve(audit=True)
     if audited["diagnostics"]["audit_accepted"] == 0.0:
         np.testing.assert_array_equal(audited["thresholds"], full["thresholds"])
+
+
+def test_dp_fstat_is_the_exact_optimum_of_fstat():
+    bp = np.array([2.0, 2.5, 1.5, 2.0, 1.5, 1.0, 2.0, 1.0], dtype=np.float32)
+    eng = _engine(bp, score_mode="fstat", snr_final=7.0, min_pd=0.35)
+    # 2F has mean 4 in noise and snr_final^2 + 4 for the signal
+    two_f = np.square(eng.simulate_h1_scores(65536, 3)[-1])
+    assert two_f.mean() == pytest.approx(53.0, abs=0.3)
+    best = dts.solve_dp_fstat(eng)
+    real = eng.evaluate(best["thresholds"], n_h0=1 << 18, n_h1=1 << 18, seed=5)
+    # The computed C and Pd are those of fresh trials
+    assert best["claimed_pd"] == pytest.approx(0.35, abs=1e-5)
+    assert real["real_pd"] == pytest.approx(0.35, abs=0.004)
+    assert real["real_c"] == pytest.approx(best["claimed_c"], rel=0.02)
+    # No other solver is cheaper at equal Pd
+    for solver in ("descent", "markov"):
+        res = arena.run_single_solver(solver, eng)
+        pin = eng.pin_to_target(res["thresholds"], 0.35, cal_trials=1 << 18, seed=8)
+        other = eng.evaluate(pin, n_h0=1 << 18, n_h1=1 << 16, seed=5)
+        assert other["real_c"] >= 0.99 * real["real_c"]
+
+
+def test_dp_fstat_edges():
+    # A loud signal in few segments, low and moderate Pd, and a free last stage
+    for snr, target in ((15.0, 0.5), (15.0, 0.1), (20.0, 0.1)):
+        loud = _engine([3.0, 3.0, 3.0], score_mode="fstat", snr_final=snr, min_pd=target)
+        res = dts.solve_dp_fstat(loud)
+        assert res["claimed_pd"] == pytest.approx(target, abs=1e-5)
+        real = loud.evaluate(res["thresholds"], n_h0=1024, n_h1=1 << 17, seed=2)
+        assert real["real_pd"] == pytest.approx(target, abs=0.006)
+    # Deep tree at the snr_final = 22 ceiling (tests normalized backward worth)
+    prod_bp = dts.branching.get_pattern("prod_127")
+    for target in (0.1, 0.9):
+        deep = _engine(prod_bp, score_mode="fstat", snr_final=22.0, min_pd=target)
+        res = dts.solve_dp_fstat(deep)
+        assert res["claimed_pd"] == pytest.approx(target, abs=1e-5)
+        assert np.all(np.isfinite(res["thresholds"]))
+    open_end = _engine([3.0], score_mode="fstat", w_terminal=0.0)
+    assert dts.solve_dp_fstat(open_end)["claimed_pd"] == pytest.approx(1.0, abs=1e-5)
+    # Policy "free": no schedule with another Pd has a lower C / Pd
+    bp = [2.0, 1.0, 1.5, 1.0, 1.2, 1.0, 1.0, 1.5]
+    free = _engine(bp, score_mode="fstat", snr_final=6.0, pd_policy="free")
+    ratio = dts.solve_dp_fstat(free)["claimed_cost"]
+    for pd in (0.2, 0.4, 0.6, 0.8, 0.95):
+        pinned = _engine(bp, score_mode="fstat", snr_final=6.0, min_pd=pd)
+        assert dts.solve_dp_fstat(pinned)["claimed_cost"] >= ratio * (1.0 - 1e-6)
+
+    with pytest.raises(ValueError, match="fstat"):
+        dts.solve_dp_fstat(_engine(bp, score_mode="gaussian_1d"))
+    with pytest.raises(ValueError, match="22"):
+        dts.solve_dp_fstat(_engine(bp, score_mode="fstat", snr_final=23.0))
+    rows = arena.run_solver_comparison(
+        "issue15_seg8", ["dp_fstat", "descent"], score_mode="fstat", quick=True
+    )
+    assert [r["status"] for r in rows] == ["ok", "ok"]

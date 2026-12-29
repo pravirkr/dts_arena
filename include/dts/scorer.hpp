@@ -76,7 +76,8 @@ struct SignalModel {
 };
 SignalModel make_signal_model(const ThresholdProblem& problem);
 
-/// The one-bin model of gaussian_1d: per-segment signal drift snr_final / sqrt(M + 1).
+/// The model of gaussian_1d (one bin) and fstat (four, the signal in the first):
+/// per-segment signal drift snr_final / sqrt(M + 1).
 SignalModel make_scalar_model(const ThresholdProblem& problem);
 
 /// Per-segment amplitude of @p profile at which the noise-free score of all

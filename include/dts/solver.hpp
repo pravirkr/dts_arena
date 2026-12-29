@@ -189,6 +189,11 @@ SolverResult solve_determine(const BankEngine& engine,
 SolverResult solve_dp1d(const BankEngine& engine,
                         const Dp1DConfig& config = {});
 
+/// Exact backward recursion of mode "fstat": the schedule with the least C at
+/// Pd = min_pd (or the least C / Pd under policy "free") of all that cut on
+/// the score. No trials; claimed C and Pd are computed, not estimated.
+SolverResult solve_dp_fstat(const BankEngine& engine);
+
 /// Marginal single-template Gaussian lower bound:
 ///   C >= (1 + B_0) + sum_s a_s Phi(Phi^{-1}(min_pd) - delta * sqrt(s+2)).
 double gaussian_lower_bound(const ThresholdProblem& problem,

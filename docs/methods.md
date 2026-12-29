@@ -54,6 +54,7 @@ score mode, optional red noise and the seed.
 | `boxcar_wlse_oup4` | the maximum over phase per width, then a weighted log-sum-exp over widths |
 | `boxcar_wlse_ush6` | the same with another width prior |
 | `gaussian_1d` | one Gaussian random walk, a single known template |
+| `fstat` | √(2F) of a coherent continuous-wave search: the length of a Gaussian random walk in four dimensions |
 
 The width-marginalised score (WLSE) keeps the boxcar scan and replaces only the
 last reduction. With M_w the best S/N of width w and M_max the best of all,
@@ -97,6 +98,7 @@ on CUDA, and return a schedule with their own estimate of C and Pd.
 | `constant_load` | prescribed noise survival per stage | Python, sampling on the engine |
 | `descent` | block moves of a whole schedule on fixed samples | host, sampling on the engine |
 | `dp1d` | exact backward recursion for one known template | host |
+| `dp_fstat` | exact backward recursion for `fstat` | host |
 | `markov` | fixed point of the optimality condition of a Markov chain in the score | Python, sampling on the engine |
 
 ### Grid searches: `legacy`, `improved`, `shared`, `robust`
@@ -191,6 +193,34 @@ every price λ in about a millisecond. It serves three purposes:
 - a **transferred schedule**: with `transfer_to_max` the recursion's thresholds
   are mapped to the maximum over templates through an effective template count
   and pinned on signal trials.
+
+### `dp_fstat`
+
+Searches for continuous gravitational waves score a template by the F-statistic.
+Under coherent accumulation across segments that each see the same mix of the two
+polarisations, the sum over n segments is a random walk x in four dimensions with a
+drift of unknown direction, and its score is √(2F) = |x| / √n (distinct from
+semi-coherent stacking of per-segment 2F values, which grows in degrees of freedom).
+`snr_final`² is the 2F of the signal without noise, so that the mean of 2F after the
+last segment is `snr_final`² + 4.
+
+Two properties make backward induction exact for all schedules that cut on this
+score. In noise the length is a Markov chain with a known transition density, a
+noncentral χ² with 4 degrees of freedom. And the likelihood ratio of a signal, for
+any direction, depends on the last length only:
+
+$$\Lambda(u) = \frac{2 I_1(\rho u)}{\rho u}\, e^{-\rho^2 / 2}, \qquad \rho = \mathrm{SNR}_{\text{final}}.$$
+
+With a price λ for a detected signal, the worth of a noise node of score u, in nodes
+to score, is known from the last stage backwards:
+
+$$W_{M-1}(u) = \frac{\lambda\, \Lambda(u)}{\prod_s B_s} - w_{\text{term}}, \qquad
+W_{s-1}(u) = B_s \left( \mathrm{E}\left[ \max(W_s, 0) \mid u \right] - 1 \right).$$
+
+The threshold of a stage is the zero of W_s, which rises with u. A forward pass over
+the same cells gives C and Pd of the schedule, and λ is varied until Pd = `min_pd`, or
+until λ = C / Pd under the `free` policy. No trials are drawn, so there is no winner's
+curse and no guard on Pd.
 
 ### `markov`
 

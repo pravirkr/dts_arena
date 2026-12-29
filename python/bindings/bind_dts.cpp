@@ -684,6 +684,18 @@ PYBIND11_MODULE(_dts, m) {
         },
         py::arg("engine"), py::arg("config") = dts::Dp1DConfig{});
 
+    m.def(
+        "solve_dp_fstat",
+        [](const dts::BankEngine& e) {
+            dts::SolverResult r;
+            {
+                py::gil_scoped_release rel;
+                r = dts::solve_dp_fstat(e);
+            }
+            return solver_result_to_dict(r);
+        },
+        py::arg("engine"));
+
     m.def("gaussian_lower_bound", &dts::gaussian_lower_bound,
           py::arg("problem"), py::arg("per_segment_drift"));
 }

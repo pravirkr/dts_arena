@@ -28,6 +28,12 @@ of several.
 No tight and computable lower bound for the maximum score is known. A schedule
 can be shown to beat another one, not to be optimal.
 
+The coherent continuous-wave F-statistic (`fstat`) is a second domain with an
+exact solution: rotational invariance in four dimensions keeps the norm √(2F)
+Markov in noise and makes the path likelihood ratio depend only on the final
+score, so backward induction (`dp_fstat`) is globally optimal without Monte Carlo
+trials.
+
 ### The maximum score is not a Markov chain
 
 Take the maximum of two independent random walks. Its next value depends on both

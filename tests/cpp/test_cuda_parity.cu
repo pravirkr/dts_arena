@@ -142,7 +142,8 @@ TEST_CASE("CUDA research modes match CPU", "[cuda][research]") {
         SKIP("CUDA not enabled");
     }
     std::vector<dts::ThresholdProblem> problems = {
-        make_problem(dts::ScoreMode::kGaussian1D, 64)};
+        make_problem(dts::ScoreMode::kGaussian1D, 64),
+        make_problem(dts::ScoreMode::kFstat, 64)};
     for (dts::SizeType nbins : {64, 121, 256}) {
         for (const auto mode :
              {dts::ScoreMode::kBoxcarGlrt, dts::ScoreMode::kDoubleBoxcarGlrt,

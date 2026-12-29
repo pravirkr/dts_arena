@@ -24,6 +24,7 @@ PALETTE = {
     "descent": "#0072B2",
     "descent_free": "#56B4E9",
     "dp1d": "#009E73",
+    "dp_fstat": "#009E73",
     "markov": "#CC79A7",
     "shared": "#E69F00",
     "robust": "#D55E00",
@@ -563,11 +564,13 @@ def plot_scorers_wlse(summary: dict[str, Any], outdir: Path) -> Path:
 
 
 def plot_domains_and_parity(summary: dict[str, Any], outdir: Path) -> Path:
-    fig, axes = plt.subplots(1, 2, figsize=(12.2, 4.7))
-
-    # Panel (a): Gaussian 1D against exact optimum C*
-    ax = axes[0]
     g1d = summary["suites"]["C"]["gaussian_1d"]
+    fstat = summary["suites"]["C"].get("fstat")
+    has_fstat = bool(fstat)
+    fig, axes = plt.subplots(
+        1, 3 if has_fstat else 2, figsize=(16.5 if has_fstat else 12.2, 4.7)
+    )
+
     short_names = {
         ("prod_127", 10.0): "prod\n10",
         ("prod_127", 7.5): "prod\n7.5",
@@ -577,24 +580,65 @@ def plot_domains_and_parity(summary: dict[str, Any], outdir: Path) -> Path:
         ("late_burst_127", 6.0): "late\n6",
         ("late_burst_127", 10.0): "late\n10",
     }
-    x = np.arange(len(g1d), dtype=float)
-    d_y = [r["descent_ratio"] for r in g1d]
-    d_e = [r["descent_ratio"] * r["descent_ratio_se"] for r in g1d]
-    p_y = [r["dp1d_ratio"] for r in g1d]
-    p_e = [r["dp1d_ratio"] * r["dp1d_ratio_se"] for r in g1d]
-    ax.axhline(1.0, color="#333333", lw=1.0, ls="--", label="Exact 1D optimum C*")
-    ax.errorbar(x - 0.14, p_y, yerr=p_e, fmt="o", ms=5.5, capsize=2.5, color=PALETTE["dp1d"], label="dp1d (exact)")
-    ax.errorbar(x + 0.14, d_y, yerr=d_e, fmt="s", ms=5.5, capsize=2.5, color=PALETTE["descent"], label="descent")
-    ax.set_xticks(x)
-    ax.set_xticklabels([short_names.get((r["pattern"], r["snr_final"]), r["pattern"]) for r in g1d])
-    ax.set_xlabel("Pattern & S/N")
-    ax.set_ylim(0.985, 1.11)
-    ax.set_ylabel("C / C* at equal Pd (0.1)")
-    ax.set_title("(a) Gaussian 1D vs exact optimum")
-    ax.legend(loc="upper right")
 
-    # Panel (b): loki parity (Suite D: solve time ratio + C/Pd spread)
-    ax = axes[1]
+    def plot_exact_domain(
+        ax: Any,
+        rows: list[dict[str, Any]],
+        exact_solver: str,
+        title: str,
+        exact_label: str,
+    ) -> None:
+        x = np.arange(len(rows), dtype=float)
+        d_y = [r["descent_ratio"] for r in rows]
+        d_e = [r["descent_ratio"] * r["descent_ratio_se"] for r in rows]
+        p_y = [r[f"{exact_solver}_ratio"] for r in rows]
+        p_e = [r[f"{exact_solver}_ratio"] * r[f"{exact_solver}_ratio_se"] for r in rows]
+        ax.axhline(1.0, color="#333333", lw=1.0, ls="--", label=exact_label)
+        ax.errorbar(
+            x - 0.14,
+            p_y,
+            yerr=p_e,
+            fmt="o",
+            ms=5.5,
+            capsize=2.5,
+            color=PALETTE[exact_solver],
+            label=f"{exact_solver} (exact)",
+        )
+        ax.errorbar(
+            x + 0.14,
+            d_y,
+            yerr=d_e,
+            fmt="s",
+            ms=5.5,
+            capsize=2.5,
+            color=PALETTE["descent"],
+            label="descent",
+        )
+        ax.set_xticks(x)
+        ax.set_xticklabels(
+            [short_names.get((r["pattern"], r["snr_final"]), r["pattern"]) for r in rows]
+        )
+        ax.set_xlabel("Pattern & S/N")
+        top = max(max(y + e for y, e in zip(d_y, d_e)), max(y + e for y, e in zip(p_y, p_e)))
+        ax.set_ylim(0.985, max(1.11, top + 0.015))
+        ax.set_ylabel("C / C* at equal Pd (0.1)")
+        ax.set_title(title)
+        ax.legend(loc="upper right")
+
+    plot_exact_domain(
+        axes[0], g1d, "dp1d", "(a) Gaussian 1D vs exact optimum", "Exact 1D optimum C*"
+    )
+    if has_fstat:
+        plot_exact_domain(
+            axes[1],
+            fstat,
+            "dp_fstat",
+            "(b) F-statistic vs exact optimum",
+            "Exact F-stat optimum C*",
+        )
+
+    # Last panel: loki parity (Suite D: solve time ratio + C/Pd spread)
+    ax = axes[2 if has_fstat else 1]
     d_rows = [r for r in summary["suites"]["D"]["rows"] if r["check"] == "descent"]
     cases = [
         ("prod_127 glrt", "prod127\nglrt 64b"),
@@ -626,7 +670,8 @@ def plot_domains_and_parity(summary: dict[str, Any], outdir: Path) -> Path:
     ax.set_xticklabels([lbl for _, lbl in cases])
     ax.set_ylim(0.0, 2.25)
     ax.set_ylabel("Solve time: dts_arena / loki")
-    ax.set_title("(b) Parity with loki (solve speed & schedule match)")
+    panel_lbl = "(c)" if has_fstat else "(b)"
+    ax.set_title(f"{panel_lbl} Parity with loki (solve speed & schedule match)")
     ax.legend(loc="upper right")
 
     fig.tight_layout()

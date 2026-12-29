@@ -25,7 +25,7 @@ class CpuTrials {
 public:
     explicit CpuTrials(const ThresholdProblem& problem);
 
-    /// Bins of a fold (1 for the scalar modes).
+    /// Bins of a fold (1 for gaussian_1d, 4 for fstat).
     [[nodiscard]] SizeType nbins() const noexcept { return m_nbins; }
     [[nodiscard]] const SignalModel& signal() const noexcept {
         return m_signal;
